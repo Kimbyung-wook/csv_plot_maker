@@ -66,6 +66,40 @@ def _narrow_integer_width(arr: np.ndarray) -> np.ndarray:
     return arr
 
 
+def _compact_numeric(arr: np.ndarray) -> np.ndarray:
+    """Store a parsed numeric column in the smallest dtype that keeps its values."""
+    if arr.dtype == np.float64:
+        return _downcast_to_float32_if_safe(arr)
+    if np.issubdtype(arr.dtype, np.integer):
+        return _narrow_integer_width(arr)
+    return arr
+
+
+# One cell of a hexadecimal column: "0xEF", "ef", "EF". 16 digits is the most
+# a 64-bit value can have; anything longer is an ID/hash rather than a number.
+_HEX_CELL_PATTERN = r"^(?:0[xX])?[0-9a-fA-F]{1,16}$"
+
+
+def _parse_hex_column(column: pl.Series) -> np.ndarray | None:
+    """Return a String column's values parsed as unsigned hex, or None if it isn't hex.
+
+    Every non-empty cell has to look like hex, so one ordinary word in the
+    column leaves it a text column. A text column made only of A-F words
+    does pass, which just makes an otherwise unusable column selectable.
+    """
+    stripped = column.str.strip_chars()
+    text = pl.select(pl.when(stripped != "").then(stripped)).to_series()
+    if text.null_count() == text.len() or not text.str.contains(_HEX_CELL_PATTERN).all():
+        return None
+    digits = text.str.replace(r"^0[xX]", "").str.pad_start(16, "0")
+    # Parsed in two halves: a value of 2**63 or more doesn't fit polars' Int64.
+    high = digits.str.slice(0, 8).str.to_integer(base=16)
+    low = digits.str.slice(8).str.to_integer(base=16)
+    if high.max() == 0:
+        return low.to_numpy()
+    return (high.cast(pl.Float64) * 2.0**32 + low.cast(pl.Float64)).to_numpy()
+
+
 def peek_schema(path: str, header_trim_keywords: list[str] | None = None) -> list[str]:
     """Return column names near-instantly, without parsing the full file."""
     schema = pl.scan_csv(path).collect_schema()
@@ -162,19 +196,20 @@ def load_csv(path: str, header_trim_keywords: list[str] | None = None) -> Column
                 # a strict cast succeeds only if every non-null value
                 # actually parses as that type, so a genuine text column
                 # (e.g. "label") correctly fails both and falls through to
-                # being dropped below.
+                # being dropped below. Decimal goes first so that a column
+                # of plain digits keeps meaning what it says; hex is tried
+                # only once neither decimal type could read it.
                 for numeric_dtype in (pl.Int64, pl.Float64):
                     try:
                         numeric_column = column.cast(numeric_dtype, strict=True)
                     except pl.exceptions.PolarsError:
                         continue
-                    arr = numeric_column.to_numpy()
-                    if arr.dtype == np.float64:
-                        arr = _downcast_to_float32_if_safe(arr)
-                    elif np.issubdtype(arr.dtype, np.integer):
-                        arr = _narrow_integer_width(arr)
-                    store.set_column(name, arr, is_numeric=True)
+                    store.set_column(name, _compact_numeric(numeric_column.to_numpy()), is_numeric=True)
                     break
+                else:
+                    hex_values = _parse_hex_column(column)
+                    if hex_values is not None:
+                        store.set_column(name, _compact_numeric(hex_values), is_numeric=True)
             # Non-numeric columns can never be plotted -- every column-
             # selection path in the UI gates on ColumnStore.numeric_column_
             # names(), which this dtype flag alone already satisfies. Convert

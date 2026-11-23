@@ -53,16 +53,17 @@ class DataSource:
 
 @dataclass
 class SourceRef:
-    """A DataSource's identity as recorded in a saved layout: enough to find
-    or re-open the same file and reproduce its label/color, without carrying
-    along its `ColumnStore` (which is never serialized -- it's rebuilt fresh
-    from the file itself on every load).
+    """A DataSource's identity as recorded in a saved layout: its id (what
+    the layout's series point at), label and color -- without its
+    `ColumnStore` (never serialized). `path` is runtime-only: it's left out
+    of saved files, since a layout never reopens the file it was saved
+    against (see serialization._project_to_dict), and is "" when loaded.
     """
 
     id: str
-    path: str
     label: str
     color: str
+    path: str = ""
 
     @classmethod
     def from_source(cls, source: DataSource) -> SourceRef:

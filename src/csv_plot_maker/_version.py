@@ -8,14 +8,26 @@ is only what a plain `uv run python -m csv_plot_maker.main` (not a built
 .exe) shows.
 """
 
-__version__ = "1.10.1"
-BUILD_DATE = "2026-11-08"
+__version__ = "1.11.0"
+BUILD_DATE = "2026-11-24"
 
 # (version, date, bullet points) -- newest first, shown verbatim in
 # Info > Version History (see ui/version_history_dialog.py). Add a new entry
 # here whenever __version__ is bumped; keep each bullet short (개조식) rather
 # than a full sentence.
 VERSION_HISTORY: list[tuple[str, str, list[str]]] = [
+    (
+        "1.11.0",
+        "2026-11-24",
+        [
+            "레이아웃·탭을 불러올 때 저장된 CSV를 열린 CSV에 짝짓기(열린 순서대로/하나씩 고르기, 부족 경고, 중복 선택 막음)",
+            "레이아웃 파일에 CSV 경로를 저장하지 않음(닉네임·색상·탭 이름만)",
+            "레이아웃·탭 파일을 불러오는 동안 진행 막대 표시",
+            "단축키 추가: Ctrl+O(CSV 열기), Ctrl+W(전체 닫기), Ctrl+L(Load Layout As), Ctrl+T(Load Tab As)",
+            "HEX 값 컬럼(0xEF, ef, EF)을 부호 없는 숫자로 자동 변환",
+            "변경 기록(CHANGELOG.md)과 문서 검사 테스트 추가",
+        ],
+    ),
     (
         "1.10.1",
         "2026-11-08",

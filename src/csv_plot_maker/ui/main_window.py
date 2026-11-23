@@ -5,15 +5,17 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QActionGroup
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QActionGroup, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
+    QDialog,
     QDockWidget,
     QFileDialog,
     QInputDialog,
     QMainWindow,
     QMessageBox,
+    QProgressDialog,
     QVBoxLayout,
     QWidget,
 )
@@ -22,6 +24,7 @@ from csv_plot_maker._version import BUILD_DATE, __version__
 from csv_plot_maker.models.data_source import DataSource, SourceRef
 from csv_plot_maker.models.project import ProjectState
 from csv_plot_maker.models.series import Series
+from csv_plot_maker.models.source_matching import layout_slots
 from csv_plot_maker.models.serialization import (
     LayoutFile,
     config_path_for_csv,
@@ -41,6 +44,7 @@ from csv_plot_maker.ui.grid_config_panel import GridConfigPanel
 from csv_plot_maker.ui.layout_tab_widget import LayoutTabWidget
 from csv_plot_maker.ui.license_dialog import LicenseDialog
 from csv_plot_maker.ui.series_panel import SeriesPanel
+from csv_plot_maker.ui.source_match_dialog import SourceMatchDialog
 from csv_plot_maker.ui.style_panel import StylePanel
 from csv_plot_maker.ui.version_history_dialog import VersionHistoryDialog
 
@@ -65,6 +69,8 @@ class MainWindow(QMainWindow):
         self._layout_csv_path: str | None = None
         # App-wide, not per tab: every tab's legends use the same text size.
         self._legend_font_size = 9
+        # Shown while a layout/tab file is being drawn (see _layout_progress).
+        self._layout_progress_dialog: QProgressDialog | None = None
         self._theme_colors: tuple | None = None
 
         # Central area: one tab per layout. Each tab is a PlotGridWidget with
@@ -227,21 +233,27 @@ class MainWindow(QMainWindow):
         self._projects[grid].name = name
         self.layout_tabs.setTabText(self.layout_tabs.indexOf(grid), name)
 
-    def _show_project_in_tab(self, grid: PlotGridWidget, project: ProjectState, restore_saved_ranges: bool) -> int:
+    def _show_project_in_tab(
+        self,
+        grid: PlotGridWidget,
+        project: ProjectState,
+        restore_saved_ranges: bool,
+        mapping: dict[str, str | None] | None = None,
+    ) -> int:
         """Make `project` (freshly loaded or copied) the contents of `grid`'s
-        tab: map it onto the open files, rebuild and plot it. Doesn't touch
-        the side panels. Returns how many series were dropped as no longer
-        valid."""
+        tab: map it onto the open files (`mapping` as the user matched them,
+        or by position if None), rebuild and plot it. Doesn't touch the side
+        panels. Returns how many series were dropped as no longer valid."""
         project.legend_font_size = self._legend_font_size
         self._projects[grid] = project
         self._rename_tab(grid, project.name)
         with self._tab_context(grid):
             # A layout is a reusable template -- its subplot grid and per-file
-            # series get remapped by position onto whichever files are
-            # currently open (see ProjectState.reconcile_data_sources), which
-            # is exactly what lets the same layout be applied to a different
-            # CSV than it was originally saved against.
-            dropped = self._reconcile_project_data_sources() + self._prune_invalid_references()
+            # series get remapped onto whichever files are currently open
+            # (see ProjectState.reconcile_data_sources), which is exactly
+            # what lets the same layout be applied to a different CSV than
+            # it was originally saved against.
+            dropped = self._reconcile_project_data_sources(mapping) + self._prune_invalid_references()
             self.plot_grid.rebuild(project.grid_rows, project.grid_cols)
             self._plot_tab(restore_saved_ranges)
         return dropped
@@ -313,21 +325,29 @@ class MainWindow(QMainWindow):
     def _build_menu(self) -> None:
         file_menu = self.menuBar().addMenu("File")
         # "Layout" = every tab at once; "Tab" = just the current tab.
+        # Shortcuts live on the menu actions so the menu shows them too.
         for entry in (
-            ("Save Layout", self._on_save_config),
-            ("Save Layout As...", self._on_save_config_as),
-            ("Load Layout", self._on_load_config),
-            ("Load Layout As...", self._on_load_config_as),
+            ("Open CSV...", self.csv_panel.open_csv_dialog, "Ctrl+O"),
+            ("Close All Files", self.csv_panel.confirm_close_all, "Ctrl+W"),
             None,
-            ("Save Tab As...", self._on_save_tab_as),
-            ("Load Tab As...", self._on_load_tab_as),
-            ("Load Tab As New...", self._on_load_tab_as_new),
+            ("Save Layout", self._on_save_config, None),
+            ("Save Layout As...", self._on_save_config_as, None),
+            ("Load Layout", self._on_load_config, None),
+            ("Load Layout As...", self._on_load_config_as, "Ctrl+L"),
+            None,
+            ("Save Tab As...", self._on_save_tab_as, None),
+            ("Load Tab As...", self._on_load_tab_as, "Ctrl+T"),
+            ("Load Tab As New...", self._on_load_tab_as_new, None),
         ):
             if entry is None:
                 file_menu.addSeparator()
                 continue
-            text, slot = entry
-            file_menu.addAction(text).triggered.connect(slot)
+            text, slot, shortcut = entry
+            action = file_menu.addAction(text)
+            if shortcut:
+                action.setShortcut(QKeySequence(shortcut))
+            action.triggered.connect(slot)
+        self._file_menu = file_menu
 
         settings_menu = self.menuBar().addMenu("Settings")
         theme_menu = settings_menu.addMenu("Theme")
@@ -546,6 +566,38 @@ class MainWindow(QMainWindow):
     def _replot_all_subplots(self) -> None:
         for subplot in self.project.subplots:
             self._replot_subplot(subplot)
+            self._advance_layout_progress()
+
+    @contextmanager
+    def _layout_progress(self, label: str, projects: list[ProjectState]):
+        """Show a busy (animated) progress bar while `projects` (tabs from a
+        layout file) are drawn, same style as the CSV loading one. Drawing
+        builds plot widgets, so it can't move to a worker thread like CSV
+        parsing does; instead the window repaints -- and the bar animates --
+        after every subplot drawn (_advance_layout_progress). It stands still
+        while one heavy subplot is being drawn. No Cancel button: stopping
+        halfway would leave some tabs half drawn. `projects` is kept for the
+        label only."""
+        dialog = QProgressDialog(label, None, 0, 0, self)
+        dialog.setWindowTitle("Loading Layout")
+        dialog.setWindowModality(Qt.WindowModality.WindowModal)
+        dialog.setMinimumDuration(0)
+        dialog.show()
+        self._layout_progress_dialog = dialog
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        QApplication.processEvents()
+        try:
+            yield
+        finally:
+            self._layout_progress_dialog = None
+            QApplication.restoreOverrideCursor()
+            dialog.close()
+            dialog.deleteLater()
+
+    def _advance_layout_progress(self) -> None:
+        if self._layout_progress_dialog is not None:
+            # Lets the window repaint and the busy bar move on a frame.
+            QApplication.processEvents()
 
     def _prune_invalid_references(self) -> int:
         """See ProjectState.prune_invalid_series. A reference to a source
@@ -556,12 +608,11 @@ class MainWindow(QMainWindow):
         """
         return self.project.prune_invalid_series(self.data_sources)
 
-    def _reconcile_project_data_sources(self) -> int:
+    def _reconcile_project_data_sources(self, mapping: dict[str, str | None] | None = None) -> int:
         """See ProjectState.reconcile_data_sources. Returns how many series
-        it dropped because the layout referenced more files than are
-        currently open.
+        it dropped because their saved file wasn't matched to an open one.
         """
-        return self.project.reconcile_data_sources(self.data_sources)
+        return self.project.reconcile_data_sources(self.data_sources, mapping)
 
     def _remove_series_from(self, subplot: SubplotConfig, series_id: str) -> None:
         subplot.remove_series(series_id)
@@ -597,6 +648,11 @@ class MainWindow(QMainWindow):
     # -- signal handlers -----------------------------------------------------
 
     def _on_csv_loaded(self, source: DataSource) -> None:
+        if self._layout_progress_dialog is not None:
+            # A layout is being drawn and its progress bar just let queued
+            # events run: finish the layout first, then add this file.
+            QTimer.singleShot(0, lambda: self._on_csv_loaded(source))
+            return
         is_first_source = not self.data_sources
         self.data_sources[source.id] = source
 
@@ -617,7 +673,8 @@ class MainWindow(QMainWindow):
                 except Exception as exc:
                     self.statusBar().showMessage(f"Failed to load saved layout {config_path.name}: {exc}")
             if layout is not None:
-                dropped = self._replace_all_tabs(layout)
+                with self._layout_progress(f"Loading layout {config_path.name}...", layout.tabs):
+                    dropped = self._replace_all_tabs(layout)
                 loaded_saved_layout = True
             else:
                 self._reset_tabs()
@@ -1179,12 +1236,16 @@ class MainWindow(QMainWindow):
             return
         if mode == "ask":
             mode = self._ask_replace_or_append(layout, Path(path).name)
-        if mode == "replace":
-            dropped = self._replace_all_tabs(layout)
-        elif mode == "append":
-            dropped = self._append_tabs(layout)
-        else:
+        if mode not in ("replace", "append"):
             return
+        mapping = self._ask_source_mapping(layout.tabs, "Load Layout")
+        if mapping is None:
+            return
+        with self._layout_progress(f"Loading layout {Path(path).name}...", layout.tabs):
+            if mode == "replace":
+                dropped = self._replace_all_tabs(layout, mapping)
+            else:
+                dropped = self._append_tabs(layout, mapping)
         self._refresh_selector_and_controls()
 
         count = len(layout.tabs)
@@ -1193,23 +1254,24 @@ class MainWindow(QMainWindow):
             message += f" ({dropped} series dropped: no longer valid)"
         self.statusBar().showMessage(message)
 
-    def _replace_all_tabs(self, layout: LayoutFile) -> int:
+    def _replace_all_tabs(self, layout: LayoutFile, mapping: dict[str, str | None] | None = None) -> int:
         """Swap every open tab for the layout's tabs, its legend text size
-        included. Returns how many series were dropped as no longer valid."""
+        included. `mapping`: see _show_project_in_tab. Returns how many
+        series were dropped as no longer valid."""
         old_grids = self._grids()
         self._legend_font_size = layout.legend_font_size
         new_grids = [self._add_tab(project) for project in layout.tabs]
         for grid in old_grids:
             self._remove_tab(grid)
         dropped = sum(
-            self._show_project_in_tab(grid, project, restore_saved_ranges=True)
+            self._show_project_in_tab(grid, project, restore_saved_ranges=True, mapping=mapping)
             for grid, project in zip(new_grids, layout.tabs)
         )
         self.layout_tabs.setCurrentIndex(layout.active_tab)
         self._sync_legend_font_menu()
         return dropped
 
-    def _append_tabs(self, layout: LayoutFile) -> int:
+    def _append_tabs(self, layout: LayoutFile, mapping: dict[str, str | None] | None = None) -> int:
         """Add the layout's tabs after the open ones (the app-wide legend
         text size stays as it is)."""
         dropped = 0
@@ -1217,9 +1279,41 @@ class MainWindow(QMainWindow):
         for project in layout.tabs:
             project.name = self._unique_tab_name(project.name)
             grid = self._add_tab(project)
-            dropped += self._show_project_in_tab(grid, project, restore_saved_ranges=True)
+            dropped += self._show_project_in_tab(grid, project, restore_saved_ranges=True, mapping=mapping)
         self.layout_tabs.setCurrentIndex(first_new + layout.active_tab)
         return dropped
+
+    def _ask_source_mapping(self, projects: list[ProjectState], title: str) -> dict[str, str | None] | None:
+        """Which open CSV each saved CSV of the tabs being loaded is drawn
+        from (see models/source_matching.py), or None if the user cancelled.
+
+        One saved CSV and one open CSV are matched without asking. If fewer
+        CSVs are open than the tabs draw from, a warning comes first; then,
+        as in every other case, the user matches them in SourceMatchDialog.
+        """
+        slots = layout_slots(projects)
+        open_sources = list(self.data_sources.values())
+        if not slots or not open_sources:
+            return {}
+        if len(slots) == 1 and len(open_sources) == 1:
+            return {slots[0].id: open_sources[0].id}
+        if len(open_sources) < len(slots):
+            answer = QMessageBox.warning(
+                self,
+                title,
+                f"Not enough CSV files open: these tabs draw from {len(slots)} CSV files, "
+                f"but only {len(open_sources)} {'are' if len(open_sources) != 1 else 'is'} open.\n"
+                "Series of a CSV left unmatched will not be drawn.\n\n"
+                "Continue and choose which CSV files to use?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Yes,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return None
+        dialog = SourceMatchDialog(slots, open_sources, title, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return None
+        return dialog.mapping()
 
     def _pick_tab(self, layout: LayoutFile, title: str) -> ProjectState | None:
         """The one tab to load from a layout file -- asked for when the
@@ -1258,16 +1352,21 @@ class MainWindow(QMainWindow):
         layout = self._read_layout_file(path)
         if layout is None:
             return
-        project = self._pick_tab(layout, "Load Tab As New" if new_tab else "Load Tab As")
+        title = "Load Tab As New" if new_tab else "Load Tab As"
+        project = self._pick_tab(layout, title)
         if project is None:
             return
-        if new_tab:
-            project.name = self._unique_tab_name(project.name)
-            grid = self._add_tab(project, self.layout_tabs.currentIndex() + 1)
-        else:
-            grid = self.plot_grid
-            project.name = self._unique_tab_name(project.name, ignore=grid)
-        dropped = self._show_project_in_tab(grid, project, restore_saved_ranges=True)
+        mapping = self._ask_source_mapping([project], title)
+        if mapping is None:
+            return
+        with self._layout_progress(f"Loading tab from {Path(path).name}...", [project]):
+            if new_tab:
+                project.name = self._unique_tab_name(project.name)
+                grid = self._add_tab(project, self.layout_tabs.currentIndex() + 1)
+            else:
+                grid = self.plot_grid
+                project.name = self._unique_tab_name(project.name, ignore=grid)
+            dropped = self._show_project_in_tab(grid, project, restore_saved_ranges=True, mapping=mapping)
         self._refresh_selector_and_controls()
 
         message = f"Loaded tab '{project.name}' from {Path(path).name}"

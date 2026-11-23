@@ -1,8 +1,8 @@
 # CSV Plot Maker
 
-CSV 데이터를 불러와 여러 개의 subplot으로 구성된 그래프를 그리는 데스크톱 분석 도구입니다. 여러 CSV 파일을 동시에 열어 파일별로 색이 구분된 데이터를 한 subplot에도 자유롭게 섞어 비교할 수 있고, 컬럼을 여러 subplot에 중복 선택해 시리즈로 추가하고, 시리즈별 색상/선모양/마커/굵기를 즉시 바꾸고, subplot마다 이중 Y축과 축 라벨을 설정할 수 있습니다. 수십만~수백만 행 규모의 CSV도 빠르게 로딩·렌더링하도록 만들어졌습니다.
+CSV 데이터를 불러와 여러 개의 subplot으로 구성된 그래프를 그리는 데스크톱 분석 도구입니다. 여러 CSV 파일을 동시에 열어 파일별로 색이 구분된 데이터를 한 subplot에도 자유롭게 섞어 비교할 수 있고, 컬럼을 여러 subplot에 중복 선택해 시리즈로 추가하고, 시리즈별 색상/선모양/마커/굵기를 즉시 바꾸고, subplot마다 이중 Y축과 축 라벨을 설정할 수 있습니다. 레이아웃 탭을 여러 개 두어 탭마다 다른 subplot 구성을 만들고, 모든 탭 또는 탭 하나 단위로 저장·불러올 수 있습니다. 수십만~수백만 행 규모의 CSV도 빠르게 로딩·렌더링하도록 만들어졌습니다.
 
-**현재 버전: v1.10.1** (2026-11-08) — 버전별 변경 이력은 프로그램의 Info → Version History 메뉴 참고.
+**현재 버전: v1.11.0** (2026-11-24) — 버전별 변경 이력은 프로그램의 Info → Version History 메뉴 참고.
 
 **프로그램 사용 방법(화면 구성, CSV 불러오기, 데이터 추가, 축/스타일 설정, 레이아웃 저장 등)은 [howtouse.md](howtouse.md)를 참고하세요.** 전체 요구사항과 설계 배경은 [DESIGN.md](DESIGN.md)를 참고하세요.
 
@@ -54,6 +54,8 @@ uv run pytest -q
 
 GUI를 실제로 띄우지 않는 헤드리스 테스트를 위해 `QT_QPA_PLATFORM=offscreen`을 사용합니다.
 
+`tests/test_docs.py`는 문서 검사입니다: 문서 사이 링크·앵커, 문서에 적힌 저장소 경로, 아래 프로젝트 구조의 파일 목록, `CHANGELOG.md` 양식(반영 안 된 ☐가 있으면 실패), 버전 번호(`_version.py`, `pyproject.toml`, `uv.lock`, `CHANGELOG.md`, 문서 상단 버전 줄)가 서로 맞는지 확인합니다. 커밋 전에는 위 명령 하나가 모두 통과해야 합니다.
+
 ### 합성 CSV 생성 (성능 테스트용)
 
 ```powershell
@@ -86,14 +88,16 @@ src/csv_plot_maker/
   data/
     loader.py                 # polars 기반 CSV 로딩 (스키마 peek + 백그라운드 전체 로드)
     column_store.py           # 컬럼별 numpy 배열 캐시
+    header_trim.py            # 긴 컬럼 이름을 키워드 목록 기준으로 줄여 표시(Header Trimming)
   models/
-    data_source.py             # DataSource/SourceRef: 열려 있는 CSV 파일 하나의 정체성(경로/닉네임/색상)
+    data_source.py             # DataSource/SourceRef: 열려 있는 CSV 파일 하나의 정체성(경로/닉네임/색상, 레이아웃에는 경로 제외)
     series.py                  # Series: Y 컬럼, 자기 파일 기준 X 컬럼/오프셋, 축, 스타일
     subplot.py                 # SubplotConfig: subplot 하나의 설정(라벨, Y 범위, 시리즈 목록)
-    project.py                 # ProjectState: 전체 프로젝트 상태, 열린 파일 목록·정합성 관리
-    serialization.py           # 레이아웃 JSON 저장/불러오기 (구버전 레이아웃 마이그레이션 포함)
-  ui/                          # 좌측 CSV 패널, 우측 설정 패널 등 Qt 위젯
-  plotting/                    # pyqtgraph 기반 subplot grid 렌더링
+    project.py                 # ProjectState: 레이아웃 탭 하나의 상태(탭 이름, 그리드, subplot), 열린 파일 목록·정합성 관리
+    serialization.py           # 레이아웃 JSON 저장/불러오기 (여러 탭 형식/탭 하나 형식, 구버전 레이아웃 마이그레이션 포함)
+    source_matching.py         # 레이아웃을 불러올 때 저장된 CSV 자리를 지금 열린 CSV에 짝짓기 (순서대로/사용자 지정, 중복 검사)
+  ui/                          # 메인 창, 레이아웃 탭(layout_tab_widget.py), CSV 매칭 창(source_match_dialog.py), 좌측 CSV 패널, 우측 설정 패널 등 Qt 위젯
+  plotting/                    # pyqtgraph 기반 subplot grid 렌더링 (그래프 항목 지연 삭제 deferred_delete.py 포함)
   utils/
     workers.py                 # QThreadPool 백그라운드 작업 헬퍼
 tests/                          # pytest 스위트

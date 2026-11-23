@@ -353,7 +353,7 @@ def test_close_all_files_clears_every_source_when_confirmed(qtbot):
         "csv_plot_maker.ui.csv_panel.QMessageBox.question",
         return_value=QMessageBox.StandardButton.Yes,
     ):
-        panel._on_close_all_clicked()
+        panel.confirm_close_all()
 
     assert panel._sources == {}
     assert panel.column_list.count() == 0
@@ -372,7 +372,7 @@ def test_close_all_files_does_nothing_when_canceled(qtbot):
         "csv_plot_maker.ui.csv_panel.QMessageBox.question",
         return_value=QMessageBox.StandardButton.No,
     ):
-        panel._on_close_all_clicked()
+        panel.confirm_close_all()
 
     assert "a" in panel._sources
     assert received == []
@@ -383,7 +383,7 @@ def test_close_all_files_button_is_a_noop_with_nothing_open(qtbot):
     qtbot.addWidget(panel)
 
     with patch("csv_plot_maker.ui.csv_panel.QMessageBox.question") as mock_question:
-        panel._on_close_all_clicked()
+        panel.confirm_close_all()
 
     mock_question.assert_not_called()
 

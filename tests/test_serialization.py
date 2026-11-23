@@ -2,7 +2,13 @@ import json
 
 from csv_plot_maker.models.data_source import SourceRef
 from csv_plot_maker.models.project import ProjectState
-from csv_plot_maker.models.serialization import load_project, save_project
+from csv_plot_maker.models.serialization import (
+    LayoutFile,
+    load_layout_file,
+    load_project,
+    save_project,
+    save_workspace,
+)
 from csv_plot_maker.models.series import Series
 
 
@@ -98,11 +104,45 @@ def test_save_then_load_round_trips_data_sources_and_per_series_source_id(tmp_pa
     save_project(project, str(path))
     loaded = load_project(str(path))
 
+    # The file's path isn't saved (a layout never reopens it): only the
+    # slot's id, nickname and color come back.
     assert loaded.data_sources == [
-        SourceRef(id="src1", path="flight_a.csv", label="flight_a", color="#dbeafe"),
-        SourceRef(id="src2", path="flight_b.csv", label="flight_b", color="#dcfce7"),
+        SourceRef(id="src1", label="flight_a", color="#dbeafe"),
+        SourceRef(id="src2", label="flight_b", color="#dcfce7"),
     ]
     assert [s.source_id for s in loaded.subplots[0].series] == ["src1", "src2"]
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert all("path" not in ref for ref in saved["data_sources"])
+
+
+def test_workspace_file_keeps_tab_names_but_no_csv_paths(tmp_path):
+    path = tmp_path / "layout.json"
+    tabs = []
+    for name in ("Pressure", "Speed"):
+        tab = ProjectState(name=name, grid_rows=1, grid_cols=1)
+        tab.build_default_grid()
+        tab.data_sources = [SourceRef(id="src1", path=r"C:\datalight_a.csv", label="flight_a", color="#dbeafe")]
+        tabs.append(tab)
+
+    save_workspace(LayoutFile(tabs=tabs, multi_tab=True), str(path))
+
+    text = path.read_text(encoding="utf-8")
+    assert "flight_a.csv" not in text
+    assert [tab.name for tab in load_layout_file(str(path)).tabs] == ["Pressure", "Speed"]
+
+
+def test_older_layout_files_with_csv_paths_still_load(tmp_path):
+    path = tmp_path / "layout.json"
+    project = ProjectState(grid_rows=1, grid_cols=1)
+    project.build_default_grid()
+    save_project(project, str(path))
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["data_sources"] = [{"id": "src1", "path": "flight_a.csv", "label": "flight_a", "color": "#dbeafe"}]
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    assert load_project(str(path)).data_sources == [
+        SourceRef(id="src1", path="flight_a.csv", label="flight_a", color="#dbeafe")
+    ]
 
 
 def test_load_project_defaults_data_sources_and_source_id_for_older_layout_files(tmp_path):

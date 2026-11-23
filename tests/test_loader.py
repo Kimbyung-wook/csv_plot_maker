@@ -211,3 +211,68 @@ def test_load_csv_still_retries_on_schema_error():
 
     assert len(calls) == 3
     assert store.row_count == 3
+
+
+def _write_csv(tmp_path, text: str) -> str:
+    path = tmp_path / "hex.csv"
+    path.write_text(text, encoding="utf-8")
+    return str(path)
+
+
+def test_hex_columns_with_and_without_prefix_become_numeric(tmp_path):
+    path = _write_csv(
+        tmp_path,
+        "prefixed,upper_prefix,lower,upper,mixed,e_only\n"
+        "0xEF,0X0A,ef,EF,0xef,1e\n"
+        "0x10,0XFF,0a,0A,EF,2E\n"
+        "0x00ff,0X01,10,10,10,3e\n",
+    )
+    store = load_csv(path)
+    assert store.get("prefixed").tolist() == [239, 16, 255]
+    assert store.get("upper_prefix").tolist() == [10, 255, 1]
+    assert store.get("lower").tolist() == [239, 10, 16]
+    assert store.get("upper").tolist() == [239, 10, 16]
+    assert store.get("mixed").tolist() == [239, 239, 16]
+    assert store.get("e_only").tolist() == [30, 46, 62]
+    assert {"prefixed", "upper_prefix", "lower", "upper", "mixed", "e_only"} <= set(store.numeric_column_names())
+
+
+def test_hex_column_keeps_empty_cells_as_missing(tmp_path):
+    store = load_csv(_write_csv(tmp_path, "a,h\n1,EF\n2,\n3, 0x10 \n"))
+    values = store.get("h")
+    assert values[0] == 239 and np.isnan(values[1]) and values[2] == 16
+
+
+def test_hex_found_only_past_the_inference_window_is_still_read(tmp_path):
+    rows = "".join(f"{i},10\n" for i in range(300))
+    store = load_csv(_write_csv(tmp_path, f"a,h\n{rows}300,EF\n"))
+    values = store.get("h")
+    assert values[0] == 16 and values[-1] == 239
+
+
+def test_hex_handles_full_64_bit_values(tmp_path):
+    store = load_csv(_write_csv(tmp_path, "h\n0xFFFFFFFFFFFFFFFF\n0x0000000000000001\n"))
+    values = store.get("h")
+    assert values[0] == pytest.approx(2.0**64)
+    assert values[1] == 1
+    assert values.dtype == np.float64
+
+
+def test_columns_that_are_not_hex_stay_as_they_were(tmp_path):
+    path = _write_csv(
+        tmp_path,
+        "digits,word,one_bad_cell,digest\n"
+        "10,alpha,EF,0123456789abcdef0\n"
+        "20,beta,GG,fedcba98765432100\n",
+    )
+    store = load_csv(path)
+    assert store.get("digits").tolist() == [10, 20]  # all digits: decimal, never hex
+    numeric = store.numeric_column_names()
+    assert "word" not in numeric
+    assert "one_bad_cell" not in numeric
+    assert "digest" not in numeric
+
+
+def test_digit_only_cells_in_a_hex_column_are_read_as_hex(tmp_path):
+    store = load_csv(_write_csv(tmp_path, "h\nEF\nEF\nEF\n12\nEF\n"))
+    assert store.get("h").tolist() == [239, 239, 239, 18, 239]

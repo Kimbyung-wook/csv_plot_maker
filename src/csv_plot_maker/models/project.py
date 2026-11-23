@@ -129,56 +129,50 @@ class ProjectState:
             subplot.series = kept
         return dropped
 
-    def reconcile_data_sources(self, open_sources: dict[str, DataSource]) -> int:
+    def reconcile_data_sources(
+        self, open_sources: dict[str, DataSource], mapping: dict[str, str | None] | None = None
+    ) -> int:
         """After this project has just been loaded from a saved layout,
         remap every source it references (self.data_sources) onto whichever
-        files are *currently* open -- by position (the Nth file this layout
-        was saved against maps onto the Nth file open now, in open order),
-        not by matching the old file's path. A layout is meant to be reused
-        as a template ("this many files, arranged like this") against
-        whatever's open now, which is routinely a different file than it
-        was first saved against -- so the old path is never used to go
-        reopen that original file from disk; that would silently pull in a
-        file the user never asked to open just because some old layout
-        happened to reference it.
+        files are *currently* open. The saved file's path is never used to
+        go reopen that original file: a layout is a reusable template
+        ("this many files, arranged like this") applied to whatever's open.
 
-        If this layout references *more* files than are currently open,
-        the extra ones have no current counterpart to remap onto and can
-        never resolve -- every series naming one of them is dropped
-        outright rather than left dangling forever (unlike
-        prune_invalid_series, which assumes the source might just still be
-        loading). If it references fewer, the extra currently-open files
-        simply aren't part of the layout and are left untouched.
+        `mapping` (saved source id -> open source id, or None for "not
+        used") is what the user chose when loading the layout (see
+        source_matching). A source id missing from it is left as it is.
 
-        Returns how many series were dropped for that reason.
+        Without `mapping`, saved sources map by position: the Nth file this
+        layout was saved against maps onto the Nth file open now, in open
+        order; ones beyond the open count are not used. A pre-multi-CSV
+        layout (no data_sources) maps onto the first open file.
+
+        Series of a source that isn't used can never resolve and are
+        dropped outright (unlike prune_invalid_series, which assumes the
+        source might just still be loading). Returns how many.
         """
-        open_ids = list(open_sources.keys())
-        id_remap: dict[str, str] = {}
-        unmapped_ids: set[str] = set()
-        for i, ref in enumerate(self.data_sources):
-            if i < len(open_ids):
-                if ref.id != open_ids[i]:
-                    id_remap[ref.id] = open_ids[i]
-            else:
-                unmapped_ids.add(ref.id)
-
-        if not self.data_sources and open_sources:
-            # Pre-multi-CSV layout: every series/x-column implicitly
-            # referred to "the one CSV that's open" -- attach those bare
-            # references to whichever source is currently open, matching
-            # old single-CSV semantics exactly.
-            fallback = next(iter(open_sources.values()))
-            id_remap[UNASSIGNED_SOURCE_ID] = fallback.id
-
-        if id_remap:
-            for subplot in self.subplots:
-                for series in subplot.series:
-                    series.source_id = id_remap.get(series.source_id, series.source_id)
-
+        if mapping is None:
+            mapping = positional_mapping(self.data_sources, open_sources)
         dropped = 0
-        if unmapped_ids:
-            for subplot in self.subplots:
-                kept = [s for s in subplot.series if s.source_id not in unmapped_ids]
-                dropped += len(subplot.series) - len(kept)
-                subplot.series = kept
+        for subplot in self.subplots:
+            kept = []
+            for series in subplot.series:
+                # A source the mapping doesn't mention (e.g. a copied tab's
+                # series, already pointing at an open file) is kept as is.
+                target = mapping.get(series.source_id, series.source_id)
+                if target is None:
+                    dropped += 1
+                    continue
+                series.source_id = target
+                kept.append(series)
+            subplot.series = kept
         return dropped
+
+
+def positional_mapping(refs: list[SourceRef], open_sources: dict[str, DataSource]) -> dict[str, str | None]:
+    """The default matching: the Nth saved source onto the Nth open file,
+    and a pre-multi-CSV layout's bare references onto the first one."""
+    open_ids = list(open_sources)
+    if not refs:
+        return {UNASSIGNED_SOURCE_ID: open_ids[0]} if open_ids else {}
+    return {ref.id: (open_ids[i] if i < len(open_ids) else None) for i, ref in enumerate(refs)}

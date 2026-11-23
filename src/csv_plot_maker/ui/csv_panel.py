@@ -330,9 +330,9 @@ class CsvPanel(QWidget):
         layout.addWidget(self.column_list, stretch=1)
         layout.addWidget(self.status_label)
 
-        self.open_button.clicked.connect(self._on_open_clicked)
+        self.open_button.clicked.connect(self.open_csv_dialog)
         self.header_trim_button.clicked.connect(self._on_header_trim_clicked)
-        self.close_all_button.clicked.connect(self._on_close_all_clicked)
+        self.close_all_button.clicked.connect(self.confirm_close_all)
         self.column_list.customContextMenuRequested.connect(self._on_column_list_context_menu)
 
         search_shortcut = QShortcut(QKeySequence.StandardKey.Find, self)
@@ -345,7 +345,7 @@ class CsvPanel(QWidget):
         self._search_popup.raise_()
         self._search_popup.activateWindow()
 
-    def _on_open_clicked(self) -> None:
+    def open_csv_dialog(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Open CSV", "", "CSV Files (*.csv);;All Files (*)")
         if path:
             self.load_path(path)
@@ -419,7 +419,7 @@ class CsvPanel(QWidget):
         for source in self._sources.values():
             self.column_list.set_group_chrome_visible(source.id, source.color, show)
 
-    def _on_close_all_clicked(self) -> None:
+    def confirm_close_all(self) -> None:
         if not self._sources:
             return
         names = ", ".join(s.label for s in self._sources.values())

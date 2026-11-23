@@ -434,3 +434,76 @@ def test_tab_list_and_pinned_add_button_appear_only_when_tabs_overflow(qtbot):
     assert not tabs.list_button.isVisible()
     assert not tabs.corner_add_button.isVisible()
     assert tabs.add_button.isVisible()
+
+
+# -- progress bar while a layout file is drawn ---------------------------------
+
+
+class _ProgressSpy:
+    """Counts how often the layout progress dialog was refreshed, and checks
+    it is the busy (animated) kind each time."""
+
+    def __init__(self, win: MainWindow):
+        self.steps = 0
+        original = win._advance_layout_progress
+
+        def advance():
+            dialog = win._layout_progress_dialog
+            assert dialog is not None and dialog.isVisible()
+            assert (dialog.minimum(), dialog.maximum()) == (0, 0)  # busy bar, like CSV loading
+            self.steps += 1
+            original()
+
+        win._advance_layout_progress = advance
+
+
+def test_load_layout_shows_a_busy_bar_refreshed_per_subplot(qtbot, tmp_path):
+    win, _source = _two_tab_window(qtbot, tmp_path)
+    win.project.resize_grid(2, 2)
+    win.plot_grid.rebuild(2, 2)
+    path = tmp_path / "saved.json"
+    save_workspace(win._collect_layout(), str(path))
+    spy = _ProgressSpy(win)
+
+    win._load_layout_from_path(str(path), mode="replace")
+
+    assert spy.steps >= 5  # at least once per subplot: 1x1 tab + 2x2 tab
+    assert win._layout_progress_dialog is None
+
+
+def test_load_tab_shows_a_busy_bar_and_closes_it(qtbot, tmp_path):
+    win, _source = _two_tab_window(qtbot, tmp_path)
+    path = tmp_path / "Engine.json"
+    save_project(_project(columns=("a", "b")), str(path))
+    spy = _ProgressSpy(win)
+
+    win._load_tab_from_path(str(path), new_tab=True)
+
+    assert spy.steps >= 1
+    assert win._layout_progress_dialog is None
+
+
+def test_progress_closes_even_when_drawing_fails(qtbot, tmp_path):
+    win, _source = _two_tab_window(qtbot, tmp_path)
+    path = tmp_path / "saved.json"
+    save_workspace(win._collect_layout(), str(path))
+
+    with patch.object(win, "_show_project_in_tab", side_effect=RuntimeError("boom")):
+        try:
+            win._load_layout_from_path(str(path), mode="append")
+        except RuntimeError:
+            pass
+
+    assert win._layout_progress_dialog is None
+
+
+def test_csv_finishing_while_a_layout_is_drawn_waits_until_it_is_done(qtbot, tmp_path):
+    win, first = _two_tab_window(qtbot, tmp_path)
+    second = DataSource(id="second", path=str(tmp_path / "b.csv"), label="b", color="#fde68a", store=_store())
+    win._layout_progress_dialog = object()  # pretend a layout is being drawn
+
+    win._on_csv_loaded(second)
+    assert "second" not in win.data_sources
+
+    win._layout_progress_dialog = None
+    qtbot.waitUntil(lambda: "second" in win.data_sources)

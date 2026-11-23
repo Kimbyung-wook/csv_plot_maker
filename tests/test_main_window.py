@@ -1014,3 +1014,53 @@ def test_selecting_and_deselecting_a_series_keeps_the_right_dock_width(qtbot):
         win._on_series_selection_changed(series_id)
         qtbot.wait(50)
         assert win._config_dock.width() == width
+
+
+def _file_action(win: MainWindow, text: str):
+    return next(a for a in win._file_menu.actions() if a.text() == text)
+
+
+def test_file_menu_shortcuts(qtbot):
+    expected = {
+        "Open CSV...": "Ctrl+O",
+        "Close All Files": "Ctrl+W",
+        "Load Layout As...": "Ctrl+L",
+        "Load Tab As...": "Ctrl+T",
+    }
+    win = MainWindow()
+    qtbot.addWidget(win)
+    for text, keys in expected.items():
+        assert _file_action(win, text).shortcut().toString() == keys
+    shortcuts = [a.shortcut().toString() for a in win._file_menu.actions() if not a.shortcut().isEmpty()]
+    assert sorted(shortcuts) == sorted(expected.values())
+
+
+def test_file_menu_shortcut_actions_call_their_handlers(qtbot):
+    from csv_plot_maker.ui.csv_panel import CsvPanel
+
+    with patch.object(CsvPanel, "open_csv_dialog") as open_csv, \
+            patch.object(CsvPanel, "confirm_close_all") as close_all, \
+            patch.object(MainWindow, "_on_load_config_as") as load_layout_as, \
+            patch.object(MainWindow, "_on_load_tab_as") as load_tab_as:
+        win = MainWindow()
+        qtbot.addWidget(win)
+        for text in ("Open CSV...", "Close All Files", "Load Layout As...", "Load Tab As..."):
+            _file_action(win, text).trigger()
+    open_csv.assert_called_once()
+    close_all.assert_called_once()
+    load_layout_as.assert_called_once()
+    load_tab_as.assert_called_once()
+
+
+def test_ctrl_w_key_press_asks_before_closing_all_files(qtbot):
+    from csv_plot_maker.ui.csv_panel import CsvPanel
+
+    with patch.object(CsvPanel, "confirm_close_all") as close_all:
+        win = MainWindow()
+        qtbot.addWidget(win)
+        win.show()
+        qtbot.waitExposed(win)
+        win.activateWindow()
+        qtbot.waitUntil(win.isActiveWindow)
+        qtbot.keyClick(win, Qt.Key.Key_W, Qt.KeyboardModifier.ControlModifier)
+    close_all.assert_called_once()

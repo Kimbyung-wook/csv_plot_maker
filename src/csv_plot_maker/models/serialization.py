@@ -45,8 +45,13 @@ def _project_to_dict(project: ProjectState) -> dict:
     # file would misleadingly suggest that loading this layout also reopens
     # that CSV, which it never does. Leaving it out also keeps the JSON
     # genuinely portable across different CSVs.
+    # For the same reason each file's path is left out of data_sources: a
+    # layout keeps which files it was drawn from only as slots (id, nickname,
+    # color), matched onto whichever files are open when it's loaded.
     data = asdict(project)
     del data["csv_path"]
+    for ref in data["data_sources"]:
+        del ref["path"]
     return data
 
 
