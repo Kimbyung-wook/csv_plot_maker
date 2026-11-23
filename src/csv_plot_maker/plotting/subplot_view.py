@@ -50,7 +50,7 @@ def _legend_name(series: Series, label_prefix: str = "") -> str:
     every series in that subplot comes from the same file.
     """
     if series.scale == 1.0 and series.offset == 0.0:
-        base = series.y_column
+        base = series.y_label()
     else:
         bits = []
         if series.scale != 1.0:
@@ -58,7 +58,7 @@ def _legend_name(series: Series, label_prefix: str = "") -> str:
         if series.offset != 0.0:
             sign = "+" if series.offset >= 0 else "−"
             bits.append(f"{sign}{_format_transform_number(abs(series.offset))}")
-        base = f"{series.y_column} ({' '.join(bits)})"
+        base = f"{series.y_label()} ({' '.join(bits)})"
     return f"{label_prefix}{base}"
 
 

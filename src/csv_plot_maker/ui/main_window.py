@@ -496,7 +496,7 @@ class MainWindow(QMainWindow):
         for s in subplot.series:
             source = self.data_sources.get(s.source_id)
             prefix = self._legend_prefix_for(subplot, s)
-            text = f"{prefix}{s.y_column}  [{s.axis}]"
+            text = f"{prefix}{s.y_label()}  [{s.axis}]"
             color = source.color if (source and show_colors) else ""
             items.append((s.id, s.source_id, s.y_column, text, color))
         self.series_panel.refresh_series_list(items)
@@ -1112,7 +1112,13 @@ class MainWindow(QMainWindow):
         subplot = self._active_subplot()
         series.scale = self.style_panel.current_scale()
         series.offset = self.style_panel.current_offset()
+        mode_changed = series.y_mode != self.style_panel.current_y_mode()
+        series.y_mode = self.style_panel.current_y_mode()
         self._push_series_data(self._active_view(), subplot, series)
+        if mode_changed:
+            # The series list shows the mode (e.g. "Δalt").
+            self._refresh_series_list()
+            self.series_panel.select_series_id(series.id)
 
     def _on_style_remove_requested(self) -> None:
         if self._selected_series_id:

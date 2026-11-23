@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from csv_plot_maker.models.series import Series
+from csv_plot_maker.models.series import Y_MODES, Series
 from csv_plot_maker.plotting.style_map import MARKER_CHOICES
 
 LINE_STYLES = ["solid", "dash", "dot", "dashdot", "none"]
@@ -56,7 +56,7 @@ class StylePanel(QWidget):
 
     style_changed = Signal()
     axis_changed = Signal(str)  # "primary" or "secondary"
-    transform_changed = Signal()  # scale and/or offset edited
+    transform_changed = Signal()  # Y data mode, scale and/or offset edited
     x_column_changed = Signal(str)  # column name, within the series' own source
     x_offset_changed = Signal(float)
     zero_at_start_requested = Signal()
@@ -90,6 +90,12 @@ class StylePanel(QWidget):
         self.width_spin.setRange(0.5, 20.0)
         self.width_spin.setSingleStep(0.5)
         self.width_spin.setValue(1.5)
+
+        # Value / Difference (y[i] - y[i-1]) / Speed (difference per X step);
+        # see Series.y_mode.
+        self.y_mode_combo = QComboBox()
+        for mode in Y_MODES:
+            self.y_mode_combo.addItem(mode.capitalize(), mode)
 
         # transformed = raw * scale + offset, applied to this series' own Y
         # data before plotting -- e.g. unit conversion or a quick calibration
@@ -137,6 +143,7 @@ class StylePanel(QWidget):
         form.addRow("Line style:", self.line_style_combo)
         form.addRow("Marker:", self.marker_combo)
         form.addRow("Width:", self.width_spin)
+        form.addRow("Y data:", self.y_mode_combo)
         form.addRow("Scale:", self.scale_spin)
         form.addRow("Offset:", self.offset_spin)
         form.addRow("X column:", self.x_combo)
@@ -153,6 +160,7 @@ class StylePanel(QWidget):
         self.line_style_combo.currentTextChanged.connect(self._emit_changed)
         self.marker_combo.currentTextChanged.connect(self._emit_changed)
         self.width_spin.valueChanged.connect(self._emit_changed)
+        self.y_mode_combo.currentIndexChanged.connect(self._emit_transform_changed)
         self.scale_spin.valueChanged.connect(self._emit_transform_changed)
         self.offset_spin.valueChanged.connect(self._emit_transform_changed)
         self.x_combo.currentTextChanged.connect(self._on_x_column_changed)
@@ -204,6 +212,7 @@ class StylePanel(QWidget):
             marker_name = next((k for k, v in MARKER_CHOICES.items() if v == series.marker), "None")
             self.marker_combo.setCurrentText(marker_name)
             self.width_spin.setValue(series.width)
+            self.y_mode_combo.setCurrentIndex(max(0, self.y_mode_combo.findData(series.y_mode)))
             self.scale_spin.setValue(series.scale)
             self.offset_spin.setValue(series.offset)
             idx = self.axis_combo.findData(series.axis)
@@ -231,6 +240,9 @@ class StylePanel(QWidget):
 
     def current_width(self) -> float:
         return self.width_spin.value()
+
+    def current_y_mode(self) -> str:
+        return self.y_mode_combo.currentData()
 
     def current_scale(self) -> float:
         return self.scale_spin.value()

@@ -13,6 +13,11 @@ if TYPE_CHECKING:
 
 LineStyle = Literal["solid", "dash", "dot", "dashdot"]
 Axis = Literal["primary", "secondary"]
+# What a series plots on Y: its column's values, the change from the previous
+# row ("difference", y[i] - y[i-1]), or that change per unit of X ("speed",
+# (y[i] - y[i-1]) / (x[i] - x[i-1]) -- the rate over time when X is time).
+YMode = Literal["value", "difference", "speed"]
+Y_MODES: tuple[YMode, ...] = ("value", "difference", "speed")
 
 
 @dataclass
@@ -39,6 +44,7 @@ class Series:
     width: float = 1.5
     scale: float = 1.0
     offset: float = 0.0
+    y_mode: YMode = "value"
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
 
     def is_ready(self, source: DataSource | None) -> bool:
@@ -56,5 +62,39 @@ class Series:
         return source.store.get(self.x_column) + self.x_offset
 
     def y_data(self, source: DataSource) -> np.ndarray:
-        """`source` must be this series' own, already-loaded source (see is_ready)."""
-        return source.store.get(self.y_column) * self.scale + self.offset
+        """`source` must be this series' own, already-loaded source (see
+        is_ready). In "difference"/"speed" mode, scale and offset apply to
+        the computed change, not to the raw values."""
+        raw = source.store.get(self.y_column)
+        if self.y_mode == "value":
+            return raw * self.scale + self.offset
+        x = source.store.get(self.x_column) if self.y_mode == "speed" else None
+        return change_per_row(raw, x) * self.scale + self.offset
+
+    def y_label(self) -> str:
+        """The Y column's name as shown in the legend and series list,
+        marked when it plots a change rather than the values."""
+        if self.y_mode == "difference":
+            return f"Δ{self.y_column}"
+        if self.y_mode == "speed":
+            return f"Δ{self.y_column}/Δ{self.x_column}"
+        return self.y_column
+
+
+def change_per_row(y: np.ndarray, x: np.ndarray | None = None) -> np.ndarray:
+    """y[i] - y[i-1] for every row, divided by x[i] - x[i-1] if `x` is given.
+
+    Computed in float64 (a column stored as unsigned integers would wrap
+    around on a negative difference). Where there's no answer -- the first
+    row (nothing before it), a row next to an empty (NaN) value, or a zero X
+    step -- the result is 0 rather than a gap.
+    """
+    y = y.astype(np.float64, copy=False)
+    result = np.zeros(len(y), dtype=np.float64)
+    if len(y) > 1:
+        step = np.diff(y)
+        if x is not None:
+            with np.errstate(divide="ignore", invalid="ignore"):
+                step = step / np.diff(x.astype(np.float64, copy=False))
+        result[1:] = step
+    return np.nan_to_num(result, nan=0.0, posinf=0.0, neginf=0.0, copy=False)
