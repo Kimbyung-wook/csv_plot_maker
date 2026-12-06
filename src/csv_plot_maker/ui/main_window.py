@@ -39,7 +39,7 @@ from csv_plot_maker.models.subplot import SubplotConfig
 from csv_plot_maker.plotting.deferred_delete import defer_delete
 from csv_plot_maker.plotting.plot_grid_widget import PlotGridWidget
 from csv_plot_maker.plotting.style_map import next_default_color
-from csv_plot_maker.ui import theme
+from csv_plot_maker.ui import series_plotting, theme
 from csv_plot_maker.ui.csv_panel import CsvPanel
 from csv_plot_maker.ui.grid_config_panel import GridConfigPanel
 from csv_plot_maker.ui.layout_tab_widget import LayoutTabWidget
@@ -439,19 +439,6 @@ class MainWindow(QMainWindow):
             return None
         return self._active_subplot().get_series(self._selected_series_id)
 
-    def _source_label(self, source_id: str) -> str:
-        source = self.data_sources.get(source_id)
-        return source.label if source is not None else "?"
-
-    def _legend_prefix_for(self, subplot: SubplotConfig, series: Series) -> str:
-        """A "label: " prefix for this series' legend/list entry, but only
-        when the subplot actually mixes series from more than one source --
-        the common single-file case stays exactly as before (no prefix).
-        """
-        if len({s.source_id for s in subplot.series}) <= 1:
-            return ""
-        return f"{self._source_label(series.source_id)}: "
-
     def _source_column_options(self, source_id: str) -> list[str]:
         """Every numeric column of one specific, already-loaded source --
         used to populate the Style panel's X combo for whichever series is
@@ -476,14 +463,6 @@ class MainWindow(QMainWindow):
         if not names:
             return None
         return "timestamp" if "timestamp" in names else "Sequential"
-
-    def _series_ready(self, series: Series) -> bool:
-        """Checked per series (not per subplot) so one file still loading
-        only leaves that one series unplotted, not the whole subplot --
-        other series in it from an already-loaded file still render
-        normally. See Series.is_ready.
-        """
-        return series.is_ready(self.data_sources.get(series.source_id))
 
     def _refresh_subplot_selector(self) -> None:
         options = [(sp.id, f"({sp.row}, {sp.col})") for sp in self.project.subplots]
@@ -512,7 +491,7 @@ class MainWindow(QMainWindow):
         items = []
         for s in subplot.series:
             source = self.data_sources.get(s.source_id)
-            prefix = self._legend_prefix_for(subplot, s)
+            prefix = series_plotting.legend_prefix_for(subplot, s, self.data_sources)
             text = f"{prefix}{s.y_label()}  [{s.axis}]"
             color = source.color if (source and show_colors) else ""
             items.append((s.id, s.source_id, s.y_column, text, color))
@@ -527,58 +506,8 @@ class MainWindow(QMainWindow):
         self.series_panel.set_link_x_axis(subplot.link_x_axis)
         self._refresh_series_list()
 
-    def _series_x_data(self, series: Series) -> np.ndarray:
-        return series.x_data(self.data_sources[series.source_id])
-
-    def _series_y_data(self, series: Series) -> np.ndarray:
-        return series.y_data(self.data_sources[series.source_id])
-
-    def _push_series_data(self, view, subplot: SubplotConfig, series: Series) -> None:
-        """Recompute `series`' plotted data from its source and resend it to
-        `view`. Assumes `series` is already ready (see _series_ready) --
-        callers that iterate all series in a subplot (like _replot_subplot)
-        still need to check that themselves first.
-        """
-        x_data = self._series_x_data(series)
-        y_data = self._series_y_data(series)
-        view.set_series_data(series, x_data, y_data, self._legend_prefix_for(subplot, series))
-
-    def _sync_x_axis_titles(self) -> None:
-        for subplot in self.project.subplots:
-            view = self.plot_grid.get_view(subplot.row, subplot.col)
-            view.set_bottom_label(self.project.effective_x_label(subplot))
-
     def _replot_subplot(self, subplot: SubplotConfig) -> None:
-        view = self.plot_grid.get_view(subplot.row, subplot.col)
-        for series in subplot.series:
-            if not self._series_ready(series):
-                # Its own file isn't open/loaded yet -- leave it undrawn for
-                # now rather than the whole subplot; it appears the moment
-                # that file's load finishes and this subplot is replotted
-                # again (see _on_csv_loaded).
-                view.remove_series(series.id)
-                continue
-            self._push_series_data(view, subplot, series)
-        view.set_labels(
-            self.project.effective_x_label(subplot),
-            subplot.y_label_left,
-            subplot.y_label_right,
-        )
-        # Whether every OTHER subplot's own bottom title should currently be
-        # shown or blanked also depends on this subplot's X column/offset
-        # (see ProjectState.has_shared_x_axis), so a change here can flip
-        # their titles too, not just this one's.
-        self._sync_x_axis_titles()
-        # An empty subplot has nothing for a legend to label, so hide it
-        # regardless of the show_legend toggle -- otherwise a bare legend
-        # box with no entries sits in the corner of a blank plot.
-        view.set_legend_visible(subplot.show_legend and bool(subplot.series))
-        # Adding/clearing a Y-axis title changes how much width that axis
-        # needs but doesn't touch the Y range, so it wouldn't otherwise
-        # trigger the left-axis width re-sync -- leaving a newly-typed title
-        # squeezed into whatever (too-narrow) width was pinned before it
-        # existed, overlapping the tick numbers.
-        self.plot_grid.schedule_axis_width_sync()
+        series_plotting.replot_subplot(subplot, self.project, self.plot_grid, self.data_sources)
 
     def _replot_all_subplots(self) -> None:
         for subplot in self.project.subplots:
@@ -760,38 +689,9 @@ class MainWindow(QMainWindow):
         self._refresh_active_subplot_controls()
 
     def _autorange_all_views(self) -> None:
-        """Fit every subplot's X and Y range to its actual data, same as
-        clicking each one's "A" (auto range) button.
-
-        Deliberately computed directly from the underlying column data
-        rather than by asking pyqtgraph's ViewBox to auto-fit (via
-        enableAutoRange()/autoRange()/updateAutoRange()): all three were
-        tried and, called immediately after a fresh replot, computed a bogus
-        tiny range -- pyqtgraph's own auto-fit depends on the curve's
-        on-screen downsampled/clipped representation, whose geometry hasn't
-        actually propagated through Qt's scene graph yet at this point, and
-        no amount of extra processEvents() after enabling it made that
-        reliable. Computing the range ourselves from the raw column data has
-        no such dependency on Qt's layout timing.
-        """
-        if not self.data_sources:
-            return
-        for subplot in self.project.subplots:
-            ready = [s for s in subplot.series if self._series_ready(s)]
-            if not ready:
-                continue
-            view = self.plot_grid.get_view(subplot.row, subplot.col)
-            # Each series can come from a different file with its own X data
-            # (see Series.x_column), so the fit range spans the union of
-            # every ready series' own X/Y, not one shared array.
-            x_min = min(float(np.nanmin(self._series_x_data(s))) for s in ready)
-            x_max = max(float(np.nanmax(self._series_x_data(s))) for s in ready)
-            y_min = min(float(np.nanmin(self._series_y_data(s))) for s in ready)
-            y_max = max(float(np.nanmax(self._series_y_data(s))) for s in ready)
-            if x_max > x_min:
-                view.set_x_range(x_min, x_max, padding=0.02)
-            if y_max > y_min:
-                view.set_y_range(y_min, y_max, padding=0.02)
+        """Fit every subplot's X and Y range to its data (see
+        series_plotting.autorange_all_views), then re-sync linked X axes."""
+        series_plotting.autorange_all_views(self.project, self.plot_grid, self.data_sources)
         self._sync_linked_views()
 
     def _snapshot_by_position(self, getter, predicate=lambda sp: True) -> dict[tuple[int, int], object]:
@@ -956,7 +856,7 @@ class MainWindow(QMainWindow):
                 count += 1
         self._replot_all_subplots()
         self.statusBar().showMessage(
-            f"Applied to {count} other series from {self._source_label(series.source_id)}"
+            f"Applied to {count} other series from {series_plotting.source_label(series.source_id, self.data_sources)}"
         )
 
     def _find_series_to_move(
@@ -1107,7 +1007,7 @@ class MainWindow(QMainWindow):
             return
         subplot = self._active_subplot()
         series.axis = axis
-        self._push_series_data(self._active_view(), subplot, series)
+        series_plotting.push_series_data(self._active_view(), subplot, series, self.data_sources)
         # Reassigning a series to/from the secondary axis changes whether this
         # subplot's right axis needs its shared reserved width (see
         # PlotGridWidget._sync_right_axis_widths) -- without this, the other
@@ -1136,7 +1036,7 @@ class MainWindow(QMainWindow):
         series.offset = self.style_panel.current_offset()
         mode_changed = series.y_mode != self.style_panel.current_y_mode()
         series.y_mode = self.style_panel.current_y_mode()
-        self._push_series_data(self._active_view(), subplot, series)
+        series_plotting.push_series_data(self._active_view(), subplot, series, self.data_sources)
         if mode_changed:
             # The series list shows the mode (e.g. "Δalt").
             self._refresh_series_list()
