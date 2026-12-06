@@ -49,6 +49,20 @@ class DataSource:
     label: str = ""
     color: str = field(default_factory=lambda: color_for_index(0))
     store: ColumnStore | None = None
+    # A file too large to load whole loads only these of its columns (the
+    # file's own header names, see loader.original_column_names); None means
+    # every column. Runtime-only, never saved.
+    loaded_columns: list[str] | None = None
+
+    @property
+    def is_partial(self) -> bool:
+        return self.loaded_columns is not None
+
+    @property
+    def display_label(self) -> str:
+        """The label as the left panel shows it: marked when only some
+        columns were loaded."""
+        return f"{self.label} (partial)" if self.is_partial else self.label
 
 
 @dataclass

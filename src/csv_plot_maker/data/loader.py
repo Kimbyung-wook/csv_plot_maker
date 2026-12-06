@@ -109,8 +109,34 @@ def peek_schema(path: str, header_trim_keywords: list[str] | None = None) -> lis
     return ["Sequential"] + names
 
 
-def load_csv(path: str, header_trim_keywords: list[str] | None = None) -> ColumnStore:
+def header_names(path: str) -> list[str]:
+    """The file's own header names, untrimmed, in file order."""
+    return list(pl.scan_csv(path).collect_schema().names())
+
+
+def original_column_names(
+    path: str, wanted: set[str], header_trim_keywords: list[str] | None = None
+) -> list[str]:
+    """The file's own header names (as load_csv's `columns` expects) of the
+    columns shown as `wanted` (names after Header Trimming, as a layout
+    stores them), in file order. Wanted names the file doesn't have are
+    skipped; "Sequential" is never a file column (load_csv always adds it).
+    """
+    original = header_names(path)
+    shown = trim_headers(original, header_trim_keywords) if header_trim_keywords else original
+    return [name for name, shown_name in zip(original, shown) if shown_name in wanted]
+
+
+def load_csv(
+    path: str, header_trim_keywords: list[str] | None = None, columns: list[str] | None = None
+) -> ColumnStore:
     """Fully parse a CSV (multithreaded) and convert columns to numpy arrays.
+
+    `columns` (the file's own header names, see original_column_names)
+    limits the parse to those columns: every row is still read -- nothing
+    is skipped or sampled -- but only these columns are kept, so memory
+    grows with how many columns are wanted rather than with the file's size.
+    Used for files too large to load whole. None loads every column.
 
     Runs on a worker thread (see utils.workers.CallableWorker) so the UI
     never blocks on multi-million-row files.
@@ -147,10 +173,10 @@ def load_csv(path: str, header_trim_keywords: list[str] | None = None) -> Column
     """
     start = time.perf_counter()
     try:
-        df = pl.read_csv(path, try_parse_dates=True, n_threads=1)
+        df = pl.read_csv(path, try_parse_dates=True, n_threads=1, columns=columns)
     except pl.exceptions.PolarsError:
         try:
-            df = pl.read_csv(path, try_parse_dates=True, infer_schema_length=None, n_threads=1)
+            df = pl.read_csv(path, try_parse_dates=True, infer_schema_length=None, n_threads=1, columns=columns)
         except pl.exceptions.PolarsError:
             df = pl.read_csv(
                 path,
@@ -158,9 +184,17 @@ def load_csv(path: str, header_trim_keywords: list[str] | None = None) -> Column
                 infer_schema_length=None,
                 ignore_errors=True,
                 n_threads=1,
+                columns=columns,
             )
     if header_trim_keywords:
-        df.columns = trim_headers(df.columns, header_trim_keywords)
+        if columns is None:
+            df.columns = trim_headers(df.columns, header_trim_keywords)
+        else:
+            # Trim against the whole header, so a collision suffix ("x_2")
+            # comes out the same as in a full load of this file.
+            all_names = header_names(path)
+            shown = dict(zip(all_names, trim_headers(all_names, header_trim_keywords)))
+            df.columns = [shown[name] for name in df.columns]
     store = ColumnStore(source_path=path, row_count=df.height)
 
     store.set_column("Sequential", np.arange(1, df.height + 1, dtype=np.float64), dtype="Int64", is_numeric=True)

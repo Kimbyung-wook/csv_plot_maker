@@ -56,3 +56,20 @@ def duplicate_slots(mapping: dict[str, str | None]) -> set[str]:
         if target is not None:
             by_target.setdefault(target, []).append(slot_id)
     return {slot_id for ids in by_target.values() if len(ids) > 1 for slot_id in ids}
+
+
+def slot_columns(projects: list[ProjectState], slot_id: str | None) -> set[str]:
+    """Every column (Y and X) the given tabs draw from one saved CSV -- what
+    a file too large to load whole needs to read to draw just those tabs.
+    "Sequential" is always included (every file has it, see load_csv)."""
+    columns = {"Sequential"}
+    if slot_id is None:
+        return columns
+    for project in projects:
+        for subplot in project.subplots:
+            for series in subplot.series:
+                if series.source_id == slot_id:
+                    columns.add(series.y_column)
+                    if series.x_column:
+                        columns.add(series.x_column)
+    return columns

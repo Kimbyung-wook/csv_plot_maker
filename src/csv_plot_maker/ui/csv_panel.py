@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 
 import psutil
@@ -25,7 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from csv_plot_maker.data.column_store import ColumnStore
-from csv_plot_maker.data.loader import load_csv, peek_schema
+from csv_plot_maker.data.loader import header_names, load_csv, original_column_names, peek_schema
 from csv_plot_maker.models.data_source import DataSource, color_for_index
 from csv_plot_maker.ui.column_drag import start_column_drag
 from csv_plot_maker.ui.header_trim_dialog import HeaderTrimDialog
@@ -154,7 +155,7 @@ class DraggableColumnList(QListWidget):
         """
         collapsed = self.is_group_collapsed(source.id)
         self.remove_source_group(source.id)
-        header = QListWidgetItem(self._retitled(f"{_EXPANDED_GLYPH} {source.label}", collapsed))
+        header = QListWidgetItem(self._retitled(f"{_EXPANDED_GLYPH} {source.display_label}", collapsed))
         header.setFlags(header.flags() & ~Qt.ItemFlag.ItemIsSelectable & ~Qt.ItemFlag.ItemIsDragEnabled)
         font = header.font()
         font.setBold(True)
@@ -302,6 +303,11 @@ class CsvPanel(QWidget):
         # is what keeps them from disappearing out from under the thread pool
         # mid-flight.
         self._pending_loads: dict[tuple[str, int], tuple] = {}
+        # Set by MainWindow: for a file too large to load whole, asks which
+        # layout tabs to draw from it and returns the column names (after
+        # Header Trimming) to load, or None if the user cancelled. While
+        # unset, the large-file warning offers only "load all" or cancel.
+        self.partial_load_planner: Callable[[DataSource, str], set[str] | None] | None = None
         # This session's active keyword list -- seeded once from the default
         # file next to the app (if one exists), then only ever changed by
         # the user explicitly editing/loading it in the Header Trimming
@@ -397,7 +403,7 @@ class CsvPanel(QWidget):
             QMessageBox.warning(self, "Rename failed", f'"{new_label}" is already used by another open file.')
             return
         source.label = new_label
-        self.column_list.rename_source_header(source_id, new_label)
+        self.column_list.rename_source_header(source_id, self._sources[source_id].display_label)
         self._refresh_path_label()
         self.source_renamed.emit(source_id)
 
@@ -454,7 +460,7 @@ class CsvPanel(QWidget):
             self.path_label.setText("No file loaded")
         else:
             self.path_label.setText(
-                "\n".join(f"{s.label}: {self._folder_display(s.path)}" for s in self._sources.values())
+                "\n".join(f"{s.display_label}: {self._folder_display(s.path)}" for s in self._sources.values())
             )
 
     @staticmethod
@@ -477,10 +483,12 @@ class CsvPanel(QWidget):
             candidate = f"{base}_{n}"
         return candidate
 
-    def _confirm_memory_headroom(self, path: str) -> bool:
-        """Warn (with a chance to back out) before a load that looks likely
-        to exceed available RAM, rather than silently attempting it and
-        potentially hanging the whole machine with no warning at all.
+    def _confirm_memory_headroom(self, path: str) -> str:
+        """Warn before a load that looks likely to exceed available RAM,
+        rather than silently attempting it and potentially hanging the whole
+        machine with no warning at all. Returns "all" (load every column),
+        "partial" (load only the columns a layout needs -- offered when
+        partial_load_planner is set) or "" (cancelled).
 
         Fails open: if the file size or the system memory query can't be
         read for any reason, this doesn't block the load.
@@ -492,24 +500,44 @@ class CsvPanel(QWidget):
             # realistic "usable" figure rather than an overly pessimistic one.
             available = psutil.virtual_memory().available
         except (OSError, psutil.Error):
-            return True
+            return "all"
 
         estimated_need = file_size * _MEMORY_WARNING_MULTIPLIER
         if estimated_need <= available:
-            return True
+            return "all"
 
-        reply = QMessageBox.warning(
-            self,
-            "Large file warning",
+        text = (
             f"This CSV is {file_size / 1e9:.1f} GB and may need approximately "
             f"{estimated_need / 1e9:.1f} GB of RAM to load, but only "
             f"{available / 1e9:.1f} GB is currently available.\n\n"
-            "Loading it anyway may make your computer unresponsive.\n\n"
-            "Load anyway?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
+            "Loading it all may make your computer unresponsive."
         )
-        return reply == QMessageBox.StandardButton.Yes
+        if self.partial_load_planner is not None:
+            text += (
+                "\n\nTo just view saved tabs, load only the columns a layout or tab file "
+                "draws from this file (every row of them is still read)."
+            )
+        return self._ask_large_file(text)
+
+    def _ask_large_file(self, text: str) -> str:
+        """"all", "partial" or "" -- see _confirm_memory_headroom."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Large file warning")
+        box.setText(text)
+        partial_button = None
+        if self.partial_load_planner is not None:
+            partial_button = box.addButton("Load Only a Layout's Columns...", QMessageBox.ButtonRole.AcceptRole)
+        all_button = box.addButton("Load All Columns", QMessageBox.ButtonRole.DestructiveRole)
+        cancel_button = box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(partial_button or cancel_button)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is not None and clicked is partial_button:
+            return "partial"
+        if clicked is all_button:
+            return "all"
+        return ""
 
     def _resolve_source_for_load(
         self, path: str, source_id: str | None, label: str | None, color: str | None
@@ -581,7 +609,8 @@ class CsvPanel(QWidget):
         self._progress.show()
 
         self.status_label.setText(f"Loading {source.label} in background...")
-        worker = CallableWorker(lambda: load_csv(path, header_trim_keywords))
+        columns = source.loaded_columns
+        worker = CallableWorker(lambda: load_csv(path, header_trim_keywords, columns))
 
         def on_finished(store: ColumnStore, sid: str = source_id, g: int = generation) -> None:
             self._on_load_finished(sid, g, store)
@@ -623,11 +652,33 @@ class CsvPanel(QWidget):
         if not self._peek_and_populate_columns(source, path, header_trim_keywords):
             return
 
-        if not self._confirm_memory_headroom(path):
-            self.status_label.setText("Load canceled -- file too large for available memory")
-            return
+        if source.store is None and source.loaded_columns is None:
+            # A brand-new file. (A reload in place keeps whatever it loaded
+            # before, every column or only a layout's.)
+            scope = self._confirm_memory_headroom(path)
+            if scope == "partial":
+                wanted = self.partial_load_planner(source, path)
+                if wanted is not None:
+                    source.loaded_columns = original_column_names(path, wanted, header_trim_keywords)
+                    self._show_partial_columns(source, path, header_trim_keywords)
+                scope = "partial" if wanted is not None else ""
+            if not scope:
+                self.close_source(source.id)
+                self.status_label.setText("Load canceled -- file too large for available memory")
+                return
+        elif source.is_partial:
+            self._show_partial_columns(source, path, header_trim_keywords)
 
         self._start_background_load(source, path, header_trim_keywords)
+
+    def _show_partial_columns(self, source: DataSource, path: str, header_trim_keywords: list[str]) -> None:
+        """List only the columns a partial load reads (see load_path)."""
+        loaded = set(source.loaded_columns)
+        shown = peek_schema(path, header_trim_keywords)[1:]  # without "Sequential"
+        names = [name for name, original in zip(shown, header_names(path)) if original in loaded]
+        self.column_list.set_source_group(source, ["Sequential", *names])
+        self._refresh_path_label()
+        self._sync_group_chrome()
 
     def _on_load_finished(self, source_id: str, generation: int, store: ColumnStore) -> None:
         self._pending_loads.pop((source_id, generation), None)
