@@ -181,7 +181,7 @@ def test_one_saved_csv_onto_one_open_csv_loads_without_asking(qtbot, tmp_path):
     path = _save_tab(tmp_path, {"x": "flight_x"})
 
     with patch.object(SourceMatchDialog, "exec", _fail_if_asked), patch.object(QMessageBox, "warning", _fail_if_asked):
-        win._load_tab_from_path(path, new_tab=False)
+        win.layout_io.load_tab_from_path(path, new_tab=False)
 
     assert _drawn_sources(win) == ["o1"]
 
@@ -191,7 +191,7 @@ def test_one_saved_csv_with_several_open_lets_the_user_pick_which(qtbot, tmp_pat
     path = _save_tab(tmp_path, {"x": "flight_x"})
 
     with patch.object(SourceMatchDialog, "exec", _choose("o2")):
-        win._load_tab_from_path(path, new_tab=False)
+        win.layout_io.load_tab_from_path(path, new_tab=False)
 
     assert _drawn_sources(win) == ["o2"]
 
@@ -206,7 +206,7 @@ def test_more_saved_csvs_than_open_warns_then_lets_the_user_pick(qtbot, tmp_path
         return QMessageBox.StandardButton.Yes
 
     with patch.object(QMessageBox, "warning", warn), patch.object(SourceMatchDialog, "exec", _choose(None, "o1")):
-        win._load_tab_from_path(path, new_tab=False)
+        win.layout_io.load_tab_from_path(path, new_tab=False)
 
     assert "2 CSV" in warned[0] and "only 1" in warned[0]
     assert _drawn_sources(win) == ["o1"]
@@ -220,14 +220,14 @@ def test_cancelling_the_shortage_warning_or_the_dialog_loads_nothing(qtbot, tmp_
         patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.Cancel),
         patch.object(SourceMatchDialog, "exec", _fail_if_asked),
     ):
-        win._load_tab_from_path(path, new_tab=True)
+        win.layout_io.load_tab_from_path(path, new_tab=True)
     assert win.layout_tabs.count() == 1
 
     with (
         patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.Yes),
         patch.object(SourceMatchDialog, "exec", return_value=QDialog.DialogCode.Rejected),
     ):
-        win._load_tab_from_path(path, new_tab=True)
+        win.layout_io.load_tab_from_path(path, new_tab=True)
     assert win.layout_tabs.count() == 1
 
 
@@ -236,11 +236,11 @@ def test_two_saved_onto_two_open_in_order_or_swapped(qtbot, tmp_path):
     path = _save_tab(tmp_path, {"x": "", "y": ""})
 
     with patch.object(SourceMatchDialog, "exec", _accept_in_order):
-        win._load_tab_from_path(path, new_tab=False)
+        win.layout_io.load_tab_from_path(path, new_tab=False)
     assert _drawn_sources(win) == ["o1", "o2"]
 
     with patch.object(SourceMatchDialog, "exec", _choose("o2", "o1")):
-        win._load_tab_from_path(path, new_tab=False)
+        win.layout_io.load_tab_from_path(path, new_tab=False)
     assert _drawn_sources(win) == ["o2", "o1"]
 
 
@@ -256,7 +256,7 @@ def test_a_layout_file_asks_once_for_all_its_tabs(qtbot, tmp_path):
         return _choose("o2", "o1")(dialog)
 
     with patch.object(SourceMatchDialog, "exec", choose):
-        win._load_layout_from_path(str(path), mode="replace")
+        win.layout_io.load_layout_from_path(str(path), mode="replace")
 
     assert asked == [2]
     sources = [[s.source_id for s in win._projects[g].subplots[0].series] for g in win._grids()]

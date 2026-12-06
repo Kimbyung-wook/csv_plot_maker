@@ -8,12 +8,13 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QFileDialog
 
 from csv_plot_maker.data.loader import load_csv, original_column_names
-from csv_plot_maker.models.data_source import SourceRef
+from csv_plot_maker.models.data_source import DataSource, SourceRef
 from csv_plot_maker.models.project import ProjectState
 from csv_plot_maker.models.serialization import LayoutFile, save_workspace
 from csv_plot_maker.models.series import Series
 from csv_plot_maker.models.source_matching import slot_columns
 from csv_plot_maker.ui.csv_panel import CsvPanel
+from csv_plot_maker.ui.layout_io import LayoutIO
 from csv_plot_maker.ui.main_window import MainWindow
 from csv_plot_maker.ui.partial_load_dialog import PartialLoadDialog
 from csv_plot_maker.ui.source_match_dialog import SourceMatchDialog
@@ -178,7 +179,7 @@ def test_with_a_file_already_open_it_asks_how_to_add_tabs_and_matches_other_csvs
         dialog.slot_combo.setCurrentIndex(1)  # this file is saved CSV "y"
 
     with (
-        patch.object(MainWindow, "_ask_replace_or_append", return_value="append") as ask,
+        patch.object(LayoutIO, "ask_replace_or_append", return_value="append") as ask,
         patch.object(SourceMatchDialog, "exec", return_value=QDialog.DialogCode.Accepted) as match,
     ):
         _open_partially(qtbot, win, layout, pick_second_slot)
@@ -190,3 +191,22 @@ def test_with_a_file_already_open_it_asks_how_to_add_tabs_and_matches_other_csvs
     series = win._projects[win._grids()[-1]].subplots[0].series
     # "x" matched (in open order) to the file already open, "y" is this one.
     assert {(s.y_column, s.source_id) for s in series} == {("a", first), ("b", second)}
+
+
+def test_closing_a_file_before_it_finishes_loading_forgets_its_plan(qtbot, tmp_path):
+    win = MainWindow()
+    qtbot.addWidget(win)
+    layout = _save_layout(tmp_path, _tab("Speed", {"x": [("a", "t")]}))
+    with (
+        patch.object(QFileDialog, "getOpenFileName", return_value=(layout, "")),
+        patch.object(PartialLoadDialog, "exec", return_value=QDialog.DialogCode.Accepted),
+    ):
+        columns = win.layout_io.plan_partial_load(_big(), str(FIXTURE))
+    assert columns == {"Sequential", "a", "t"}
+
+    win._on_csv_closed("big")
+    assert win.layout_io.take_partial_load_plan("big") is None
+
+
+def _big() -> DataSource:
+    return DataSource(id="big", path=str(FIXTURE), label="big", store=None)

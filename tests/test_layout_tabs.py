@@ -243,7 +243,7 @@ def _two_tab_window(qtbot, tmp_path) -> tuple[MainWindow, DataSource]:
 def test_save_layout_writes_every_tab_beside_the_csv(qtbot, tmp_path):
     win, _source = _two_tab_window(qtbot, tmp_path)
 
-    win._on_save_config()
+    win.layout_io.on_save_config()
 
     loaded = load_layout_file(str(tmp_path / "data.json"))
     assert [t.name for t in loaded.tabs] == ["Pressure", "Speed"]
@@ -253,7 +253,7 @@ def test_save_layout_writes_every_tab_beside_the_csv(qtbot, tmp_path):
 
 def test_opening_the_csv_again_restores_every_saved_tab(qtbot, tmp_path):
     win, _source = _two_tab_window(qtbot, tmp_path)
-    win._on_save_config()
+    win.layout_io.on_save_config()
 
     win2 = _window(qtbot)
     _open_csv(win2, tmp_path, source_id="new-id")
@@ -270,14 +270,14 @@ def test_opening_the_csv_again_restores_every_saved_tab(qtbot, tmp_path):
 def test_load_layout_replace_and_append(qtbot, tmp_path):
     win, _source = _two_tab_window(qtbot, tmp_path)
     path = tmp_path / "saved.json"
-    save_workspace(win._collect_layout(), str(path))
+    save_workspace(win.layout_io.collect_layout(), str(path))
     win._on_add_tab_requested()
 
-    win._load_layout_from_path(str(path), mode="append")
+    win.layout_io.load_layout_from_path(str(path), mode="append")
     assert win.layout_tabs.tab_names() == ["Pressure", "Speed", "Layout 1", "Pressure (2)", "Speed (2)"]
     assert win.layout_tabs.currentIndex() == 4  # the file's active tab, among the added ones
 
-    win._load_layout_from_path(str(path), mode="replace")
+    win.layout_io.load_layout_from_path(str(path), mode="replace")
     assert win.layout_tabs.tab_names() == ["Pressure", "Speed"]
     assert len(win._projects) == 2
 
@@ -285,11 +285,11 @@ def test_load_layout_replace_and_append(qtbot, tmp_path):
 def test_load_layout_asks_and_cancel_changes_nothing(qtbot, tmp_path):
     win, _source = _two_tab_window(qtbot, tmp_path)
     path = tmp_path / "saved.json"
-    save_workspace(win._collect_layout(), str(path))
+    save_workspace(win.layout_io.collect_layout(), str(path))
     win._on_add_tab_requested()
 
-    with patch.object(win, "_ask_replace_or_append", return_value="") as ask:
-        win._load_layout_from_path(str(path))
+    with patch.object(win.layout_io, "ask_replace_or_append", return_value="") as ask:
+        win.layout_io.load_layout_from_path(str(path))
 
     ask.assert_called_once()
     assert win.layout_tabs.tab_names() == ["Pressure", "Speed", "Layout 1"]
@@ -297,13 +297,13 @@ def test_load_layout_asks_and_cancel_changes_nothing(qtbot, tmp_path):
 
 def test_load_layout_replace_applies_the_files_legend_font_size(qtbot, tmp_path):
     win, _source = _two_tab_window(qtbot, tmp_path)
-    layout = win._collect_layout()
+    layout = win.layout_io.collect_layout()
     layout.legend_font_size = 5
     path = tmp_path / "saved.json"
     save_workspace(layout, str(path))
     win._on_legend_font_size_changed(11)
 
-    win._load_layout_from_path(str(path), mode="replace")
+    win.layout_io.load_layout_from_path(str(path), mode="replace")
 
     assert win._legend_font_size == 5
     assert all(g._legend_font_pt == 5 for g in win._grids())
@@ -317,7 +317,7 @@ def test_save_tab_writes_only_the_current_tab(qtbot, tmp_path):
     win, _source = _two_tab_window(qtbot, tmp_path)
     path = tmp_path / "one.json"
 
-    win._save_tab_to_path(str(path))
+    win.layout_io.save_tab_to_path(str(path))
 
     loaded = load_layout_file(str(path))
     assert not loaded.multi_tab
@@ -328,7 +328,7 @@ def test_save_tab_default_file_name_is_the_tab_name_beside_the_csv(qtbot, tmp_pa
     win, _source = _two_tab_window(qtbot, tmp_path)
     win._on_rename_tab_requested(1, 'Speed: 1/2?')
 
-    assert Path(win._default_tab_file_path()) == tmp_path / "Speed_ 1_2_.json"
+    assert Path(win.layout_io.default_tab_file_path()) == tmp_path / "Speed_ 1_2_.json"
 
 
 def test_load_tab_into_the_current_tab_names_it_after_the_file(qtbot, tmp_path):
@@ -336,7 +336,7 @@ def test_load_tab_into_the_current_tab_names_it_after_the_file(qtbot, tmp_path):
     path = tmp_path / "Engine.json"
     save_project(_project(columns=("a", "b")), str(path))
 
-    win._load_tab_from_path(str(path), new_tab=False)
+    win.layout_io.load_tab_from_path(str(path), new_tab=False)
 
     assert win.layout_tabs.tab_names() == ["Pressure", "Engine"]
     assert [s.y_column for s in win.project.subplots[0].series] == ["a", "b"]
@@ -347,11 +347,11 @@ def test_load_tab_into_the_current_tab_names_it_after_the_file(qtbot, tmp_path):
 def test_load_tab_as_new_from_a_multi_tab_file_picks_one_tab(qtbot, tmp_path):
     win, _source = _two_tab_window(qtbot, tmp_path)
     path = tmp_path / "saved.json"
-    save_workspace(win._collect_layout(), str(path))
+    save_workspace(win.layout_io.collect_layout(), str(path))
     win.layout_tabs.setCurrentIndex(0)
 
     with patch.object(QInputDialog, "getItem", return_value=("Speed", True)) as get_item:
-        win._load_tab_from_path(str(path), new_tab=True)
+        win.layout_io.load_tab_from_path(str(path), new_tab=True)
 
     get_item.assert_called_once()
     assert win.layout_tabs.tab_names() == ["Pressure", "Speed (2)", "Speed"]
@@ -363,11 +363,11 @@ def test_layout_menu_items_need_an_open_csv(qtbot):
     win = _window(qtbot)
 
     with patch.object(QMessageBox, "warning") as warning, patch(
-        "csv_plot_maker.ui.main_window.QFileDialog.getOpenFileName"
+        "csv_plot_maker.ui.layout_io.QFileDialog.getOpenFileName"
     ) as dialog:
-        win._on_load_tab_as()
-        win._on_load_tab_as_new()
-        win._on_load_config()
+        win.layout_io.on_load_tab_as()
+        win.layout_io.on_load_tab_as_new()
+        win.layout_io.on_load_config()
 
     assert warning.call_count == 3
     dialog.assert_not_called()
@@ -462,10 +462,10 @@ def test_load_layout_shows_a_busy_bar_refreshed_per_subplot(qtbot, tmp_path):
     win.project.resize_grid(2, 2)
     win.plot_grid.rebuild(2, 2)
     path = tmp_path / "saved.json"
-    save_workspace(win._collect_layout(), str(path))
+    save_workspace(win.layout_io.collect_layout(), str(path))
     spy = _ProgressSpy(win)
 
-    win._load_layout_from_path(str(path), mode="replace")
+    win.layout_io.load_layout_from_path(str(path), mode="replace")
 
     assert spy.steps >= 5  # at least once per subplot: 1x1 tab + 2x2 tab
     assert win._layout_progress_dialog is None
@@ -477,7 +477,7 @@ def test_load_tab_shows_a_busy_bar_and_closes_it(qtbot, tmp_path):
     save_project(_project(columns=("a", "b")), str(path))
     spy = _ProgressSpy(win)
 
-    win._load_tab_from_path(str(path), new_tab=True)
+    win.layout_io.load_tab_from_path(str(path), new_tab=True)
 
     assert spy.steps >= 1
     assert win._layout_progress_dialog is None
@@ -486,11 +486,11 @@ def test_load_tab_shows_a_busy_bar_and_closes_it(qtbot, tmp_path):
 def test_progress_closes_even_when_drawing_fails(qtbot, tmp_path):
     win, _source = _two_tab_window(qtbot, tmp_path)
     path = tmp_path / "saved.json"
-    save_workspace(win._collect_layout(), str(path))
+    save_workspace(win.layout_io.collect_layout(), str(path))
 
     with patch.object(win, "_show_project_in_tab", side_effect=RuntimeError("boom")):
         try:
-            win._load_layout_from_path(str(path), mode="append")
+            win.layout_io.load_layout_from_path(str(path), mode="append")
         except RuntimeError:
             pass
 

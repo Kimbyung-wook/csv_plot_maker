@@ -1,18 +1,13 @@
 from __future__ import annotations
 
-import re
 from contextlib import contextmanager
-from dataclasses import dataclass
-from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QActionGroup, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
-    QDialog,
     QDockWidget,
-    QFileDialog,
     QInputDialog,
     QMainWindow,
     QMessageBox,
@@ -25,15 +20,11 @@ from csv_plot_maker._version import BUILD_DATE, __version__
 from csv_plot_maker.models.data_source import DataSource, SourceRef
 from csv_plot_maker.models.project import ProjectState
 from csv_plot_maker.models.series import Series
-from csv_plot_maker.models.source_matching import layout_slots
 from csv_plot_maker.models.serialization import (
-    LayoutFile,
     config_path_for_csv,
     default_tab_name,
     duplicate_tab_name,
     load_layout_file,
-    save_project,
-    save_workspace,
 )
 from csv_plot_maker.models.subplot import SubplotConfig
 from csv_plot_maker.plotting.deferred_delete import defer_delete
@@ -42,29 +33,14 @@ from csv_plot_maker.plotting.style_map import next_default_color
 from csv_plot_maker.ui import series_plotting, theme
 from csv_plot_maker.ui.csv_panel import CsvPanel
 from csv_plot_maker.ui.grid_config_panel import GridConfigPanel
+from csv_plot_maker.ui.layout_io import LayoutIO
 from csv_plot_maker.ui.layout_tab_widget import LayoutTabWidget
 from csv_plot_maker.ui.license_dialog import LicenseDialog
-from csv_plot_maker.ui.partial_load_dialog import PartialLoadDialog
 from csv_plot_maker.ui.series_panel import SeriesPanel
-from csv_plot_maker.ui.source_match_dialog import SourceMatchDialog
 from csv_plot_maker.ui.style_panel import StylePanel
 from csv_plot_maker.ui.version_history_dialog import VersionHistoryDialog
 
 _AXIS_LABEL_FIELDS = {"bottom": "x_label", "left": "y_label_left", "right": "y_label_right"}
-# Characters Windows doesn't allow in a file name (Save Tab As's default name).
-_FILENAME_UNSAFE = re.compile(r'[<>:"/\\|?*]')
-
-
-@dataclass
-class _PartialLoadPlan:
-    """What to draw once a partially loaded file finishes (see
-    MainWindow._plan_partial_load): the chosen tabs, how their saved CSVs
-    map onto open files, and "replace" or "append" the open tabs."""
-
-    layout: LayoutFile
-    mapping: dict[str, str | None]
-    mode: str
-    layout_name: str
 
 
 class MainWindow(QMainWindow):
@@ -85,8 +61,8 @@ class MainWindow(QMainWindow):
         self._legend_font_size = 9
         # Shown while a layout/tab file is being drawn (see _layout_progress).
         self._layout_progress_dialog: QProgressDialog | None = None
-        # Source id -> tabs to draw once that partially loaded file finishes.
-        self._partial_load_plans: dict[str, _PartialLoadPlan] = {}
+        # Saving / loading layout and tab files (see ui/layout_io.py).
+        self.layout_io = LayoutIO(self)
         self._theme_colors: tuple | None = None
 
         # Central area: one tab per layout. Each tab is a PlotGridWidget with
@@ -131,7 +107,7 @@ class MainWindow(QMainWindow):
         self._build_menu()
 
         self.csv_panel.csv_loaded.connect(self._on_csv_loaded)
-        self.csv_panel.partial_load_planner = self._plan_partial_load
+        self.csv_panel.partial_load_planner = self.layout_io.plan_partial_load
         self.csv_panel.csv_closed.connect(self._on_csv_closed)
         self.csv_panel.all_files_closed.connect(self._on_all_files_closed)
         self.csv_panel.source_renamed.connect(self._on_source_renamed)
@@ -347,14 +323,14 @@ class MainWindow(QMainWindow):
             ("Open CSV...", self.csv_panel.open_csv_dialog, "Ctrl+O"),
             ("Close All Files", self.csv_panel.confirm_close_all, "Ctrl+W"),
             None,
-            ("Save Layout", self._on_save_config, None),
-            ("Save Layout As...", self._on_save_config_as, None),
-            ("Load Layout", self._on_load_config, None),
-            ("Load Layout As...", self._on_load_config_as, "Ctrl+L"),
+            ("Save Layout", self.layout_io.on_save_config, None),
+            ("Save Layout As...", self.layout_io.on_save_config_as, None),
+            ("Load Layout", self.layout_io.on_load_config, None),
+            ("Load Layout As...", self.layout_io.on_load_config_as, "Ctrl+L"),
             None,
-            ("Save Tab As...", self._on_save_tab_as, None),
-            ("Load Tab As...", self._on_load_tab_as, "Ctrl+T"),
-            ("Load Tab As New...", self._on_load_tab_as_new, None),
+            ("Save Tab As...", self.layout_io.on_save_tab_as, None),
+            ("Load Tab As...", self.layout_io.on_load_tab_as, "Ctrl+T"),
+            ("Load Tab As New...", self.layout_io.on_load_tab_as_new, None),
         ):
             if entry is None:
                 file_menu.addSeparator()
@@ -599,9 +575,9 @@ class MainWindow(QMainWindow):
             # events run: finish the layout first, then add this file.
             QTimer.singleShot(0, lambda: self._on_csv_loaded(source))
             return
-        plan = self._partial_load_plans.pop(source.id, None)
+        plan = self.layout_io.take_partial_load_plan(source.id)
         if plan is not None:
-            self._draw_partial_load_plan(source, plan)
+            self.layout_io.draw_partial_load_plan(source, plan)
             return
         is_first_source = not self.data_sources
         self.data_sources[source.id] = source
@@ -624,7 +600,7 @@ class MainWindow(QMainWindow):
                     self.statusBar().showMessage(f"Failed to load saved layout {config_path.name}: {exc}")
             if layout is not None:
                 with self._layout_progress(f"Loading layout {config_path.name}...", layout.tabs):
-                    dropped = self._replace_all_tabs(layout)
+                    dropped = self.layout_io.replace_all_tabs(layout)
                 loaded_saved_layout = True
             else:
                 self._reset_tabs()
@@ -650,7 +626,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(message)
 
     def _on_csv_closed(self, source_id: str) -> None:
-        self._partial_load_plans.pop(source_id, None)
+        self.layout_io.take_partial_load_plan(source_id)
         self.data_sources.pop(source_id, None)
         for grid in self._grids():
             with self._tab_context(grid):
@@ -1045,331 +1021,3 @@ class MainWindow(QMainWindow):
     def _on_style_remove_requested(self) -> None:
         if self._selected_series_id:
             self._remove_series(self._selected_series_id)
-
-    # -- layout files ----------------------------------------------------------
-    # "Layout" = every tab (the multi-tab file format); "Tab" = the current tab
-    # only (the single-tab format every layout file had before tabs existed).
-
-    def _capture_tab_for_saving(self, grid: PlotGridWidget) -> ProjectState:
-        with self._tab_context(grid):
-            self._capture_current_y_ranges()
-            self._capture_data_source_refs()
-            return self.project
-
-    def _collect_layout(self) -> LayoutFile:
-        return LayoutFile(
-            tabs=[self._capture_tab_for_saving(grid) for grid in self._grids()],
-            active_tab=self.layout_tabs.currentIndex(),
-            legend_font_size=self._legend_font_size,
-            multi_tab=True,
-        )
-
-    def _on_save_config(self) -> None:
-        if not self._layout_csv_path:
-            self.statusBar().showMessage("Load a CSV first")
-            return
-        config_path = config_path_for_csv(self._layout_csv_path)
-        save_workspace(self._collect_layout(), str(config_path))
-        self.statusBar().showMessage(f"Saved layout ({self.layout_tabs.count()} tabs) to {config_path.name}")
-
-    def _on_save_config_as(self) -> None:
-        if not self._layout_csv_path:
-            self.statusBar().showMessage("Load a CSV first")
-            return
-        default_path = str(config_path_for_csv(self._layout_csv_path))
-        path, _ = QFileDialog.getSaveFileName(self, "Save Layout As", default_path, "JSON Files (*.json)")
-        if not path:
-            return
-        save_workspace(self._collect_layout(), path)
-        self.statusBar().showMessage(f"Saved layout ({self.layout_tabs.count()} tabs) to {Path(path).name}")
-
-    def _default_tab_file_path(self) -> str:
-        """Beside the CSV, named after the current tab."""
-        name = _FILENAME_UNSAFE.sub("_", self.project.name).strip(" .") or "layout"
-        return str(Path(self._layout_csv_path).parent / f"{name}.json")
-
-    def _on_save_tab_as(self) -> None:
-        if not self._layout_csv_path:
-            self.statusBar().showMessage("Load a CSV first")
-            return
-        path, _ = QFileDialog.getSaveFileName(
-            self, "Save Tab As", self._default_tab_file_path(), "JSON Files (*.json)"
-        )
-        if not path:
-            return
-        self._save_tab_to_path(path)
-
-    def _save_tab_to_path(self, path: str) -> None:
-        save_project(self._capture_tab_for_saving(self.plot_grid), path)
-        self.statusBar().showMessage(f"Saved tab '{self.project.name}' to {Path(path).name}")
-
-    def _warn_load_csv_first(self) -> None:
-        # A layout is applied onto the currently open CSV(s) and never opens
-        # files by itself, so without one there is nothing for it to map onto.
-        QMessageBox.warning(self, "Load Layout", "Load a CSV file first, then load the layout.")
-
-    def _on_load_config(self) -> None:
-        if not self._layout_csv_path:
-            self._warn_load_csv_first()
-            return
-        config_path = config_path_for_csv(self._layout_csv_path)
-        if not config_path.exists():
-            self.statusBar().showMessage(f"No saved layout found at {config_path.name}")
-            return
-        self._load_layout_from_path(str(config_path))
-
-    def _on_load_config_as(self) -> None:
-        if not self._layout_csv_path:
-            self._warn_load_csv_first()
-            return
-        path, _ = QFileDialog.getOpenFileName(self, "Load Layout As", "", "JSON Files (*.json)")
-        if not path:
-            return
-        self._load_layout_from_path(path)
-
-    def _read_layout_file(self, path: str) -> LayoutFile | None:
-        try:
-            return load_layout_file(path)
-        except Exception as exc:
-            self.statusBar().showMessage(f"Failed to load layout: {exc}")
-            return None
-
-    def _ask_replace_or_append(self, layout: LayoutFile, file_name: str) -> str:
-        """"replace", "append" or "" (cancelled)."""
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Icon.Question)
-        box.setWindowTitle("Load Layout")
-        count = len(layout.tabs)
-        box.setText(
-            f"{file_name} has {count} tab{'s' if count != 1 else ''}.\n"
-            "Replace the open tabs with them, or add them after the open tabs?"
-        )
-        replace_button = box.addButton("Replace", QMessageBox.ButtonRole.AcceptRole)
-        append_button = box.addButton("Append", QMessageBox.ButtonRole.ActionRole)
-        box.addButton(QMessageBox.StandardButton.Cancel)
-        box.setDefaultButton(replace_button)
-        box.exec()
-        clicked = box.clickedButton()
-        if clicked is replace_button:
-            return "replace"
-        if clicked is append_button:
-            return "append"
-        return ""
-
-    def _load_layout_from_path(self, path: str, mode: str = "ask") -> None:
-        """Load every tab in a layout file. `mode`: "replace" the open tabs,
-        "append" after them, or "ask" the user which."""
-        layout = self._read_layout_file(path)
-        if layout is None:
-            return
-        if mode == "ask":
-            mode = self._ask_replace_or_append(layout, Path(path).name)
-        if mode not in ("replace", "append"):
-            return
-        mapping = self._ask_source_mapping(layout.tabs, "Load Layout")
-        if mapping is None:
-            return
-        with self._layout_progress(f"Loading layout {Path(path).name}...", layout.tabs):
-            if mode == "replace":
-                dropped = self._replace_all_tabs(layout, mapping)
-            else:
-                dropped = self._append_tabs(layout, mapping)
-        self._refresh_selector_and_controls()
-
-        count = len(layout.tabs)
-        message = f"Loaded layout ({count} tab{'s' if count != 1 else ''}) from {Path(path).name}"
-        if dropped:
-            message += f" ({dropped} series dropped: no longer valid)"
-        self.statusBar().showMessage(message)
-
-    def _replace_all_tabs(self, layout: LayoutFile, mapping: dict[str, str | None] | None = None) -> int:
-        """Swap every open tab for the layout's tabs, its legend text size
-        included. `mapping`: see _show_project_in_tab. Returns how many
-        series were dropped as no longer valid."""
-        old_grids = self._grids()
-        self._legend_font_size = layout.legend_font_size
-        new_grids = [self._add_tab(project) for project in layout.tabs]
-        for grid in old_grids:
-            self._remove_tab(grid)
-        dropped = sum(
-            self._show_project_in_tab(grid, project, restore_saved_ranges=True, mapping=mapping)
-            for grid, project in zip(new_grids, layout.tabs)
-        )
-        self.layout_tabs.setCurrentIndex(layout.active_tab)
-        self._sync_legend_font_menu()
-        return dropped
-
-    def _append_tabs(self, layout: LayoutFile, mapping: dict[str, str | None] | None = None) -> int:
-        """Add the layout's tabs after the open ones (the app-wide legend
-        text size stays as it is)."""
-        dropped = 0
-        first_new = self.layout_tabs.count()
-        for project in layout.tabs:
-            project.name = self._unique_tab_name(project.name)
-            grid = self._add_tab(project)
-            dropped += self._show_project_in_tab(grid, project, restore_saved_ranges=True, mapping=mapping)
-        self.layout_tabs.setCurrentIndex(first_new + layout.active_tab)
-        return dropped
-
-    def _plan_partial_load(self, source: DataSource, csv_path: str) -> set[str] | None:
-        """For a CSV too large to load whole (see CsvPanel.load_path): ask
-        which tabs of a layout/tab file to draw from it, which of the
-        layout's saved CSVs it is, and -- before the long load, not after --
-        how to place the tabs and match their other saved CSVs to the files
-        already open. Remembers the answers for _on_csv_loaded and returns
-        the columns to load, or None if the user cancelled anywhere."""
-        title = "Load Only a Layout's Columns"
-        layout_path, _ = QFileDialog.getOpenFileName(
-            self, f"{title}: choose a layout or tab file", str(Path(csv_path).parent), "JSON Files (*.json)"
-        )
-        if not layout_path:
-            return None
-        layout = self._read_layout_file(layout_path)
-        if layout is None:
-            return None
-        dialog = PartialLoadDialog(layout.tabs, source.label, Path(layout_path).name, self)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
-            return None
-        tabs = dialog.selected_tabs()
-        slot_id = dialog.slot_id()
-
-        mode = "replace"
-        others: dict[str, str | None] = {}
-        if self.data_sources:
-            mode = self._ask_replace_or_append(LayoutFile(tabs=tabs), Path(layout_path).name)
-            if not mode:
-                return None
-            other_slots = [slot for slot in layout_slots(tabs) if slot.id != slot_id]
-            if other_slots:
-                match = SourceMatchDialog(other_slots, list(self.data_sources.values()), title, self)
-                if match.exec() != QDialog.DialogCode.Accepted:
-                    return None
-                others = match.mapping()
-        else:
-            others = {slot.id: None for slot in layout_slots(tabs) if slot.id != slot_id}
-
-        mapping = dict(others)
-        if slot_id is not None:
-            mapping[slot_id] = source.id
-        self._partial_load_plans[source.id] = _PartialLoadPlan(
-            layout=LayoutFile(tabs=tabs, legend_font_size=layout.legend_font_size, multi_tab=True),
-            mapping=mapping,
-            mode=mode,
-            layout_name=Path(layout_path).name,
-        )
-        return dialog.columns()
-
-    def _draw_partial_load_plan(self, source: DataSource, plan: _PartialLoadPlan) -> None:
-        """A partially loaded file just finished: draw the tabs chosen for it
-        in _plan_partial_load."""
-        if not self.data_sources:
-            # Like the first file opened normally: Save Layout goes beside it.
-            self._layout_csv_path = source.path
-        self.data_sources[source.id] = source
-        count = len(plan.layout.tabs)
-        with self._layout_progress(f"Loading layout {plan.layout_name}...", plan.layout.tabs):
-            if plan.mode == "replace":
-                dropped = self._replace_all_tabs(plan.layout, plan.mapping)
-            else:
-                dropped = self._append_tabs(plan.layout, plan.mapping)
-        self._refresh_selector_and_controls()
-        store = source.store
-        message = (
-            f"{store.row_count:,} rows, {len(store.columns) - 1} columns loaded from {source.path} "
-            f"in {store.load_time_ms:.0f} ms ({store.total_nbytes() / (1024 * 1024):,.0f} MB in memory)"
-            f" -- drew {count} tab{'s' if count != 1 else ''} from {plan.layout_name}"
-        )
-        if dropped:
-            message += f" ({dropped} series dropped: no longer valid)"
-        self.statusBar().showMessage(message)
-
-    def _ask_source_mapping(self, projects: list[ProjectState], title: str) -> dict[str, str | None] | None:
-        """Which open CSV each saved CSV of the tabs being loaded is drawn
-        from (see models/source_matching.py), or None if the user cancelled.
-
-        One saved CSV and one open CSV are matched without asking. If fewer
-        CSVs are open than the tabs draw from, a warning comes first; then,
-        as in every other case, the user matches them in SourceMatchDialog.
-        """
-        slots = layout_slots(projects)
-        open_sources = list(self.data_sources.values())
-        if not slots or not open_sources:
-            return {}
-        if len(slots) == 1 and len(open_sources) == 1:
-            return {slots[0].id: open_sources[0].id}
-        if len(open_sources) < len(slots):
-            answer = QMessageBox.warning(
-                self,
-                title,
-                f"Not enough CSV files open: these tabs draw from {len(slots)} CSV files, "
-                f"but only {len(open_sources)} {'are' if len(open_sources) != 1 else 'is'} open.\n"
-                "Series of a CSV left unmatched will not be drawn.\n\n"
-                "Continue and choose which CSV files to use?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
-                QMessageBox.StandardButton.Yes,
-            )
-            if answer != QMessageBox.StandardButton.Yes:
-                return None
-        dialog = SourceMatchDialog(slots, open_sources, title, self)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
-            return None
-        return dialog.mapping()
-
-    def _pick_tab(self, layout: LayoutFile, title: str) -> ProjectState | None:
-        """The one tab to load from a layout file -- asked for when the
-        file holds several."""
-        if len(layout.tabs) == 1:
-            return layout.tabs[0]
-        names = [tab.name for tab in layout.tabs]
-        name, ok = QInputDialog.getItem(
-            self, title, "This file has several tabs. Load which one?", names, layout.active_tab, False
-        )
-        if not ok:
-            return None
-        return layout.tabs[names.index(name)]
-
-    def _ask_tab_file(self, title: str) -> str:
-        if not self._layout_csv_path:
-            self._warn_load_csv_first()
-            return ""
-        path, _ = QFileDialog.getOpenFileName(self, title, "", "JSON Files (*.json)")
-        return path
-
-    def _on_load_tab_as(self) -> None:
-        path = self._ask_tab_file("Load Tab As")
-        if path:
-            self._load_tab_from_path(path, new_tab=False)
-
-    def _on_load_tab_as_new(self) -> None:
-        path = self._ask_tab_file("Load Tab As New")
-        if path:
-            self._load_tab_from_path(path, new_tab=True)
-
-    def _load_tab_from_path(self, path: str, new_tab: bool) -> None:
-        """Load one tab from a layout file into the current tab (replacing
-        it) or into a new tab. A single-tab file's tab is named after the
-        file; a multi-tab file's keeps its saved name."""
-        layout = self._read_layout_file(path)
-        if layout is None:
-            return
-        title = "Load Tab As New" if new_tab else "Load Tab As"
-        project = self._pick_tab(layout, title)
-        if project is None:
-            return
-        mapping = self._ask_source_mapping([project], title)
-        if mapping is None:
-            return
-        with self._layout_progress(f"Loading tab from {Path(path).name}...", [project]):
-            if new_tab:
-                project.name = self._unique_tab_name(project.name)
-                grid = self._add_tab(project, self.layout_tabs.currentIndex() + 1)
-            else:
-                grid = self.plot_grid
-                project.name = self._unique_tab_name(project.name, ignore=grid)
-            dropped = self._show_project_in_tab(grid, project, restore_saved_ranges=True, mapping=mapping)
-        self._refresh_selector_and_controls()
-
-        message = f"Loaded tab '{project.name}' from {Path(path).name}"
-        if dropped:
-            message += f" ({dropped} series dropped: no longer valid)"
-        self.statusBar().showMessage(message)

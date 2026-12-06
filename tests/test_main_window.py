@@ -9,6 +9,7 @@ from csv_plot_maker.models.data_source import DataSource, SourceRef
 from csv_plot_maker.models.project import ProjectState
 from csv_plot_maker.models.serialization import save_project
 from csv_plot_maker.models.series import Series
+from csv_plot_maker.ui.layout_io import LayoutIO
 from csv_plot_maker.ui.main_window import MainWindow
 
 FIXTURE = Path(__file__).parent / "fixtures" / "small.csv"
@@ -385,7 +386,7 @@ def test_loading_a_layout_restores_its_saved_legend_font_size(qtbot, tmp_path):
     # pass by coincidence (e.g. both happening to already be the default).
     win._on_legend_font_size_changed(11)
 
-    win._load_layout_from_path(str(path), mode="replace")
+    win.layout_io.load_layout_from_path(str(path), mode="replace")
 
     assert win.project.legend_font_size == 7
     assert win.plot_grid._legend_font_pt == 7
@@ -561,7 +562,7 @@ def test_saved_y_range_round_trips_through_load_layout(qtbot, tmp_path):
     path = tmp_path / "layout.json"
     save_project(win.project, str(path))
 
-    win._load_layout_from_path(str(path), mode="replace")
+    win.layout_io.load_layout_from_path(str(path), mode="replace")
 
     loaded_subplot = win._active_subplot()
     assert loaded_subplot.y_range_left == [-7.0, 7.0]
@@ -877,7 +878,7 @@ def test_old_style_global_link_x_axes_migrates_to_every_subplot_linked(qtbot, tm
         sp.pop("link_x_axis", None)
     path.write_text(json.dumps(data), encoding="utf-8")
 
-    win._load_layout_from_path(str(path), mode="replace")
+    win.layout_io.load_layout_from_path(str(path), mode="replace")
 
     assert all(sp.link_x_axis for sp in win.project.subplots)
 
@@ -914,7 +915,7 @@ def test_loading_a_layout_applies_to_a_different_currently_open_csv_without_reop
     win2.plot_grid.rebuild(1, 1)
 
     with patch.object(win2.csv_panel, "load_path") as mock_load_path:
-        win2._load_layout_from_path(str(path), mode="replace")
+        win2.layout_io.load_layout_from_path(str(path), mode="replace")
 
     mock_load_path.assert_not_called()
     assert set(win2.data_sources) == {"new-id"}
@@ -982,11 +983,11 @@ def test_data_source_registries_stay_in_sync_across_load_and_close(qtbot):
 def test_load_layout_without_csv_warns_and_opens_no_dialog(qtbot):
     win = MainWindow()
     qtbot.addWidget(win)
-    with patch("csv_plot_maker.ui.main_window.QMessageBox.warning") as warning, patch(
-        "csv_plot_maker.ui.main_window.QFileDialog.getOpenFileName"
+    with patch("csv_plot_maker.ui.layout_io.QMessageBox.warning") as warning, patch(
+        "csv_plot_maker.ui.layout_io.QFileDialog.getOpenFileName"
     ) as open_dialog:
-        win._on_load_config()
-        win._on_load_config_as()
+        win.layout_io.on_load_config()
+        win.layout_io.on_load_config_as()
     assert warning.call_count == 2
     open_dialog.assert_not_called()
 
@@ -1040,8 +1041,8 @@ def test_file_menu_shortcut_actions_call_their_handlers(qtbot):
 
     with patch.object(CsvPanel, "open_csv_dialog") as open_csv, \
             patch.object(CsvPanel, "confirm_close_all") as close_all, \
-            patch.object(MainWindow, "_on_load_config_as") as load_layout_as, \
-            patch.object(MainWindow, "_on_load_tab_as") as load_tab_as:
+            patch.object(LayoutIO, "on_load_config_as") as load_layout_as, \
+            patch.object(LayoutIO, "on_load_tab_as") as load_tab_as:
         win = MainWindow()
         qtbot.addWidget(win)
         for text in ("Open CSV...", "Close All Files", "Load Layout As...", "Load Tab As..."):
