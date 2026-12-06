@@ -40,3 +40,22 @@ def test_y_data_applies_scale_then_offset():
     series = Series(y_column="a", x_column="t", scale=2.0, offset=1.0)
     source = _source_with(t=np.array([0.0, 1.0]), a=np.array([1.0, 2.0]))
     assert list(series.y_data(source)) == [3.0, 5.0]
+
+
+def test_a_dropped_column_defaults_its_x_to_timestamp_else_sequential():
+    with_time = _source_with(timestamp=np.array([0.0, 1.0]), a=np.array([1.0, 2.0]))
+    series = Series.for_column(with_time, "a", "#123456")
+    assert (series.source_id, series.x_column, series.color) == ("src", "timestamp", "#123456")
+    without = _source_with(Sequential=np.array([1.0, 2.0]), a=np.array([1.0, 2.0]))
+    assert Series.for_column(without, "a", "#123456").x_column == "Sequential"
+    assert DataSource(id="loading", store=None).default_x_column() is None
+
+
+def test_a_dropped_sparse_column_defaults_to_markers_only():
+    rows = np.full(100, np.nan)
+    rows[[3, 70]] = 1.0
+    source = _source_with(Sequential=np.arange(100.0), echo=rows, dense=np.arange(100.0))
+    sparse = Series.for_column(source, "echo", "#000000")
+    assert (sparse.marker, sparse.line_style) == ("dot", "none")
+    dense = Series.for_column(source, "dense", "#000000")
+    assert (dense.marker, dense.line_style) == (None, "solid")

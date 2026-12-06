@@ -268,7 +268,7 @@ class MainWindow(QMainWindow):
         self._replot_all_subplots()
         self._autorange_all_views()
         if restore_saved_ranges:
-            self._restore_saved_y_ranges()
+            series_plotting.restore_saved_y_ranges(self.project, self.plot_grid)
 
     def _on_current_tab_changed(self, _index: int) -> None:
         if self.layout_tabs.currentWidget() not in self._projects:
@@ -287,7 +287,7 @@ class MainWindow(QMainWindow):
             return
         with self._tab_context(grid):
             # Copy the Y ranges as they are on screen, not as last saved.
-            self._capture_current_y_ranges()
+            series_plotting.capture_y_ranges(self.project, self.plot_grid)
         source = self._projects[grid]
         clone = source.clone_with_new_ids()
         clone.name = duplicate_tab_name(source.name, self.layout_tabs.tab_names())
@@ -426,19 +426,6 @@ class MainWindow(QMainWindow):
         if source is None or source.store is None:
             return []
         return source.store.numeric_column_names()
-
-    def _default_x_column_for_source(self, source: DataSource) -> str | None:
-        """The column a subplot should default to when it starts using
-        `source` -- its timestamp column if it has one, else the synthetic
-        row-index fallback every file always has. None if `source` hasn't
-        finished loading (nothing to default to yet).
-        """
-        if source.store is None:
-            return None
-        names = source.store.numeric_column_names()
-        if not names:
-            return None
-        return "timestamp" if "timestamp" in names else "Sequential"
 
     def _refresh_subplot_selector(self) -> None:
         options = [(sp.id, f"({sp.row}, {sp.col})") for sp in self.project.subplots]
@@ -670,64 +657,8 @@ class MainWindow(QMainWindow):
         series_plotting.autorange_all_views(self.project, self.plot_grid, self.data_sources)
         self._sync_linked_views()
 
-    def _snapshot_by_position(self, getter, predicate=lambda sp: True) -> dict[tuple[int, int], object]:
-        """Capture getter(view) for every subplot satisfying predicate, keyed
-        by grid (row, col) position rather than subplot id/object -- a grid
-        rebuild discards and recreates every SubplotView, but each surviving
-        subplot keeps its own (row, col), so position is what a later
-        _apply_by_position() call can still look values back up by. Subplots
-        failing predicate simply get no entry (not a None entry).
-        """
-        return {
-            (sp.row, sp.col): getter(self.plot_grid.get_view(sp.row, sp.col))
-            for sp in self.project.subplots
-            if predicate(sp)
-        }
-
-    def _apply_by_position(self, snapshot: dict[tuple[int, int], object], setter) -> None:
-        """Apply setter(view, value) for every subplot whose (row, col) has a
-        non-None entry in `snapshot` -- see _snapshot_by_position.
-        """
-        for sp in self.project.subplots:
-            value = snapshot.get((sp.row, sp.col))
-            if value is not None:
-                setter(self.plot_grid.get_view(sp.row, sp.col), value)
-
-    def _capture_current_y_ranges(self) -> None:
-        """Snapshot each subplot's on-screen Y range (primary + secondary,
-        whatever the user last zoomed/panned to, or whatever autorange last
-        computed) into the project so Save Layout persists it. An empty
-        subplot has no meaningful view to capture, so it's reset to None
-        rather than saving pyqtgraph's meaningless default (0, 1) range.
-        """
-        has_series = lambda sp: sp.series
-        left = self._snapshot_by_position(lambda v: list(v.get_y_range()), has_series)
-        right = self._snapshot_by_position(
-            lambda v: list(v.get_y_range(secondary=True)) if v.has_secondary_series() else None, has_series
-        )
-        for subplot in self.project.subplots:
-            key = (subplot.row, subplot.col)
-            subplot.y_range_left = left.get(key)
-            subplot.y_range_right = right.get(key)
-
     def _capture_data_source_refs(self) -> None:
         self.project.data_sources = [SourceRef.from_source(s) for s in self.data_sources.values()]
-
-    def _restore_saved_y_ranges(self) -> None:
-        """Apply each subplot's saved Y range (see _capture_current_y_ranges)
-        on top of whatever _autorange_all_views() just computed -- a
-        subplot with no saved range (never saved before, or had none to
-        capture) is left at that fresh autorange fit instead.
-        """
-        populated = [sp for sp in self.project.subplots if sp.series]
-        left = {(sp.row, sp.col): sp.y_range_left for sp in populated}
-        self._apply_by_position(left, lambda v, r: v.set_y_range(*r, padding=0))
-        right = {
-            (sp.row, sp.col): sp.y_range_right
-            for sp in populated
-            if self.plot_grid.get_view(sp.row, sp.col).has_secondary_series()
-        }
-        self._apply_by_position(right, lambda v, r: v.set_y_range(*r, secondary=True, padding=0))
 
     def _on_grid_dims_changed(self, rows: int, cols: int) -> None:
         # rebuild() below throws away every subplot's PlotItem/ViewBox --
@@ -743,7 +674,9 @@ class MainWindow(QMainWindow):
         # data dropped onto them afterward would stay stuck at (0, 1)
         # instead of fitting. Only preserve subplots that actually had
         # something plotted.
-        previous_x_ranges = self._snapshot_by_position(lambda v: v.get_x_range(), predicate=lambda sp: sp.series)
+        previous_x_ranges = series_plotting.snapshot_by_position(
+            self.project, self.plot_grid, lambda v: v.get_x_range(), predicate=lambda sp: sp.series
+        )
 
         self.project.resize_grid(rows, cols)
         self.plot_grid.rebuild(rows, cols)
@@ -751,7 +684,9 @@ class MainWindow(QMainWindow):
         self._refresh_selector_and_controls()
         self._replot_all_subplots()
 
-        self._apply_by_position(previous_x_ranges, lambda v, r: v.set_x_range(*r, padding=0))
+        series_plotting.apply_by_position(
+            self.project, self.plot_grid, previous_x_ranges, lambda v, r: v.set_x_range(*r, padding=0)
+        )
 
     def _on_active_subplot_changed(self, subplot_id: str) -> None:
         self.project.active_subplot_id = subplot_id
@@ -835,64 +770,6 @@ class MainWindow(QMainWindow):
             f"Applied to {count} other series from {series_plotting.source_label(series.source_id, self.data_sources)}"
         )
 
-    def _find_series_to_move(
-        self, subplot: SubplotConfig, source_id: str, column_name: str, series_id: str = ""
-    ) -> tuple[SubplotConfig, Series] | None:
-        """A column already plotted in a *different* subplot gets moved to the
-        drop target instead of duplicated there -- dragging it onto another
-        subplot reads as "move this series here", not "add a second copy".
-        Only called for a move-intent drop (see _on_column_dropped) -- a drag
-        out of the Data tab's raw column list always adds instead, even when
-        this would otherwise match, since that list isn't dragging an
-        already-placed series in the first place.
-
-        `series_id`, when given (a real drag from the series list always
-        supplies it -- see column_drag.start_column_drag), picks out that
-        *exact* series: unambiguous even if the same column is already
-        plotted in more than one other subplot, since the drag names which
-        placed series it's dragging, not just which column. Without it
-        (direct calls, e.g. from tests), falls back to matching by (source,
-        column) together, which stays ambiguous -- and so leaves every
-        copy alone -- once more than one other subplot has a match, since
-        which one to move would otherwise be a guess.
-        """
-        if series_id:
-            for sp in self.project.subplots:
-                if sp.id == subplot.id:
-                    continue
-                series = sp.get_series(series_id)
-                if series is not None:
-                    return sp, series
-            return None
-        matches = [
-            (sp, s)
-            for sp in self.project.subplots
-            if sp.id != subplot.id
-            for s in sp.series
-            if s.y_column == column_name and s.source_id == source_id
-        ]
-        return matches[0] if len(matches) == 1 else None
-
-    def _build_dropped_series(self, subplot: SubplotConfig, source: DataSource, source_id: str, column_name: str) -> Series:
-        """A mostly-empty column (e.g. a rarely-updated periodic "echo"
-        field) has its few real samples too far apart for a plain
-        connecting line to ever draw between two of them -- default it to
-        marker-only so it's visible immediately instead of looking like
-        nothing was added. A connecting line would also be misleading here
-        even on the rare occasion two real samples do land on adjacent
-        rows: it implies a smooth transition between two far-apart
-        timestamps that isn't actually in the data.
-        """
-        sparse = source.store.is_sparse(column_name)
-        return Series(
-            y_column=column_name,
-            source_id=source_id,
-            x_column=self._default_x_column_for_source(source) or "",
-            color=next_default_color(len(subplot.series)),
-            marker="dot" if sparse else None,
-            line_style="none" if sparse else "solid",
-        )
-
     def _on_column_dropped(
         self,
         row: int,
@@ -915,7 +792,7 @@ class MainWindow(QMainWindow):
         # `move` is False only for a drag out of the Data tab's raw column
         # list (see column_drag.start_column_drag) -- that always adds,
         # never relocates, even if the column is already plotted elsewhere.
-        match = self._find_series_to_move(subplot, source_id, column_name, series_id) if move else None
+        match = self.project.find_series_to_move(subplot, source_id, column_name, series_id) if move else None
         moved_from: tuple[int, int] | None = None
         if match is not None:
             # Move the existing Series object itself rather than deleting it
@@ -927,7 +804,7 @@ class MainWindow(QMainWindow):
             moved_from = (source_subplot.row, source_subplot.col)
             subplot.add_series(series)
         else:
-            series = self._build_dropped_series(subplot, source, source_id, column_name)
+            series = Series.for_column(source, column_name, next_default_color(len(subplot.series)))
             subplot.add_series(series)
 
         self._set_active_subplot(subplot.id)

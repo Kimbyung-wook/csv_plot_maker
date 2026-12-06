@@ -47,3 +47,21 @@ def test_resize_grid_shrink_drops_out_of_bounds_subplots_and_resets_active():
     assert (proj.subplots[0].row, proj.subplots[0].col) == (0, 0)
     # the active subplot pointed at a position that no longer exists, so it must reset
     assert proj.active_subplot_id == proj.subplots[0].id
+
+
+def test_find_series_to_move_matches_one_other_subplot_or_an_exact_series_id():
+    from csv_plot_maker.models.series import Series
+
+    proj = ProjectState(grid_rows=1, grid_cols=3)
+    proj.build_default_grid()
+    target, first, second = proj.subplots
+    a1 = Series(y_column="a", source_id="f")
+    first.add_series(a1)
+    assert proj.find_series_to_move(target, "f", "a") == (first, a1)
+    assert proj.find_series_to_move(target, "g", "a") is None  # other file
+    assert proj.find_series_to_move(first, "f", "a") is None  # already there
+
+    a2 = Series(y_column="a", source_id="f")
+    second.add_series(a2)
+    assert proj.find_series_to_move(target, "f", "a") is None  # ambiguous
+    assert proj.find_series_to_move(target, "f", "a", a2.id) == (second, a2)

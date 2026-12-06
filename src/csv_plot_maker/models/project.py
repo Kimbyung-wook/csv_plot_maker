@@ -3,9 +3,13 @@ from __future__ import annotations
 import copy
 import uuid
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from csv_plot_maker.models.data_source import UNASSIGNED_SOURCE_ID, DataSource, SourceRef
 from csv_plot_maker.models.subplot import SubplotConfig
+
+if TYPE_CHECKING:
+    from csv_plot_maker.models.series import Series
 
 
 @dataclass
@@ -103,6 +107,42 @@ class ProjectState:
         if self.has_shared_x_axis() and not is_bottom_row:
             return ""
         return label
+
+    def find_series_to_move(
+        self, target: SubplotConfig, source_id: str, column_name: str, series_id: str = ""
+    ) -> tuple[SubplotConfig, Series] | None:
+        """The series a move-drop onto `target` relocates, with the subplot
+        it is in now, or None to add a new series instead. A column already
+        plotted in a *different* subplot gets moved to the drop target
+        instead of duplicated there -- dragging it onto another subplot
+        reads as "move this series here", not "add a second copy". (A drag
+        out of the Data tab's raw column list always adds instead; the
+        window doesn't ask this then.)
+
+        `series_id`, when given (a real drag from the series list always
+        supplies it -- see column_drag.start_column_drag), picks out that
+        *exact* series: unambiguous even if the same column is already
+        plotted in more than one other subplot. Without it, falls back to
+        matching by (source, column) together, which stays ambiguous -- and
+        so leaves every copy alone -- once more than one other subplot has
+        a match, since which one to move would otherwise be a guess.
+        """
+        if series_id:
+            for sp in self.subplots:
+                if sp.id == target.id:
+                    continue
+                series = sp.get_series(series_id)
+                if series is not None:
+                    return sp, series
+            return None
+        matches = [
+            (sp, s)
+            for sp in self.subplots
+            if sp.id != target.id
+            for s in sp.series
+            if s.y_column == column_name and s.source_id == source_id
+        ]
+        return matches[0] if len(matches) == 1 else None
 
     def prune_invalid_series(self, open_sources: dict[str, DataSource]) -> int:
         """Remove any series that names a Y or X column not actually present

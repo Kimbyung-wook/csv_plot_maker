@@ -8,7 +8,7 @@ is only what a plain `uv run python -m csv_plot_maker.main` (not a built
 .exe) shows.
 """
 
-__version__ = "1.13.2"
+__version__ = "1.13.3"
 BUILD_DATE = "2026-12-06"
 
 # (version, date, bullet points) -- newest first, shown verbatim in
@@ -16,6 +16,13 @@ BUILD_DATE = "2026-12-06"
 # here whenever __version__ is bumped; keep each bullet short (개조식) rather
 # than a full sentence.
 VERSION_HISTORY: list[tuple[str, str, list[str]]] = [
+    (
+        "1.13.3",
+        "2026-12-06",
+        [
+            "메인 창 정리 3단계: 화면 범위 저장/복원과 드래그 앤 드롭 시리즈 판단을 분리(동작 변화 없음)",
+        ],
+    ),
     (
         "1.13.2",
         "2026-12-06",

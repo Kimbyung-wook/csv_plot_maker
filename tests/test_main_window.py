@@ -9,6 +9,7 @@ from csv_plot_maker.models.data_source import DataSource, SourceRef
 from csv_plot_maker.models.project import ProjectState
 from csv_plot_maker.models.serialization import save_project
 from csv_plot_maker.models.series import Series
+from csv_plot_maker.ui import series_plotting
 from csv_plot_maker.ui.layout_io import LayoutIO
 from csv_plot_maker.ui.main_window import MainWindow
 
@@ -242,7 +243,7 @@ def test_dropping_a_column_present_in_multiple_subplots_is_left_ambiguous_and_no
 
 def test_dropping_a_series_id_moves_that_exact_series_even_when_the_column_is_ambiguous(qtbot):
     # Regression test: when the same column is already plotted in more than
-    # one other subplot, _find_series_to_move's (source, column) match alone
+    # one other subplot, ProjectState.find_series_to_move's (source, column) match alone
     # is ambiguous and refuses to move anything (see the test above). A real
     # drag from the series list (SeriesListWidget) always supplies the exact
     # series_id being dragged, though -- see column_drag.start_column_drag --
@@ -500,7 +501,7 @@ def test_capture_current_y_ranges_reads_primary_and_secondary_ranges(qtbot):
     view.plot_item.setYRange(-1, 1, padding=0)
     view.right_vb.setYRange(-100, 100, padding=0)
 
-    win._capture_current_y_ranges()
+    series_plotting.capture_y_ranges(win.project, win.plot_grid)
 
     assert subplot.y_range_left == [-1.0, 1.0]
     assert subplot.y_range_right == [-100.0, 100.0]
@@ -513,7 +514,7 @@ def test_capture_current_y_ranges_clears_stale_values_on_empty_subplots(qtbot):
     subplot.y_range_left = [1.0, 2.0]
     subplot.y_range_right = [3.0, 4.0]
 
-    win._capture_current_y_ranges()
+    series_plotting.capture_y_ranges(win.project, win.plot_grid)
 
     assert subplot.y_range_left is None
     assert subplot.y_range_right is None
@@ -537,7 +538,7 @@ def test_restore_saved_y_ranges_overrides_a_fresh_autorange(qtbot):
     view = win.plot_grid.get_view(subplot.row, subplot.col)
     assert view.plot_item.vb.viewRange()[1] != [-1.0, 1.0]
 
-    win._restore_saved_y_ranges()
+    series_plotting.restore_saved_y_ranges(win.project, win.plot_grid)
 
     assert view.plot_item.vb.viewRange()[1] == [-1.0, 1.0]
 
@@ -557,7 +558,7 @@ def test_saved_y_range_round_trips_through_load_layout(qtbot, tmp_path):
     win._replot_subplot(subplot)
     view = win.plot_grid.get_view(subplot.row, subplot.col)
     view.plot_item.setYRange(-7.0, 7.0, padding=0)
-    win._capture_current_y_ranges()
+    series_plotting.capture_y_ranges(win.project, win.plot_grid)
     win._capture_data_source_refs()
     path = tmp_path / "layout.json"
     save_project(win.project, str(path))

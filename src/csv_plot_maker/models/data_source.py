@@ -64,6 +64,19 @@ class DataSource:
         columns were loaded."""
         return f"{self.label} (partial)" if self.is_partial else self.label
 
+    def default_x_column(self) -> str | None:
+        """The X column a new series from this file starts with -- its
+        timestamp column if it has one, else the synthetic row-index
+        fallback every file always has. None while it hasn't finished
+        loading (nothing to default to yet).
+        """
+        if self.store is None:
+            return None
+        names = self.store.numeric_column_names()
+        if not names:
+            return None
+        return "timestamp" if "timestamp" in names else "Sequential"
+
 
 @dataclass
 class SourceRef:

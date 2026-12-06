@@ -1,6 +1,9 @@
 """Turning a tab's series into plotted curves: each series' X/Y data from its
 own open file, its legend name, and fitting subplot ranges to the data.
 
+Also keeping subplot view ranges by grid position across a rebuild, and
+capturing / restoring the saved Y ranges.
+
 Plain functions that are handed the open files (`data_sources`, source id ->
 DataSource) on every call, rather than keeping a reference to them: the
 window replaces that dict outright when every file is closed, so a kept
@@ -138,3 +141,73 @@ def autorange_all_views(project: ProjectState, plot_grid: PlotGridWidget, data_s
             view.set_x_range(x_min, x_max, padding=0.02)
         if y_max > y_min:
             view.set_y_range(y_min, y_max, padding=0.02)
+
+
+# -- keeping view ranges across a rebuild / save ---------------------------
+
+Position = tuple[int, int]
+
+
+def snapshot_by_position(
+    project: ProjectState, plot_grid: PlotGridWidget, getter, predicate=lambda sp: True
+) -> dict[Position, object]:
+    """Capture getter(view) for every subplot satisfying predicate, keyed
+    by grid (row, col) position rather than subplot id/object -- a grid
+    rebuild discards and recreates every SubplotView, but each surviving
+    subplot keeps its own (row, col), so position is what a later
+    apply_by_position() call can still look values back up by. Subplots
+    failing predicate simply get no entry (not a None entry).
+    """
+    return {
+        (sp.row, sp.col): getter(plot_grid.get_view(sp.row, sp.col))
+        for sp in project.subplots
+        if predicate(sp)
+    }
+
+
+def apply_by_position(project: ProjectState, plot_grid: PlotGridWidget, snapshot: dict[Position, object], setter) -> None:
+    """Apply setter(view, value) for every subplot whose (row, col) has a
+    non-None entry in `snapshot` -- see snapshot_by_position.
+    """
+    for sp in project.subplots:
+        value = snapshot.get((sp.row, sp.col))
+        if value is not None:
+            setter(plot_grid.get_view(sp.row, sp.col), value)
+
+
+def capture_y_ranges(project: ProjectState, plot_grid: PlotGridWidget) -> None:
+    """Snapshot each subplot's on-screen Y range (primary + secondary,
+    whatever the user last zoomed/panned to, or whatever autorange last
+    computed) into the project so Save Layout persists it. An empty
+    subplot has no meaningful view to capture, so it's reset to None
+    rather than saving pyqtgraph's meaningless default (0, 1) range.
+    """
+    has_series = lambda sp: sp.series
+    left = snapshot_by_position(project, plot_grid, lambda v: list(v.get_y_range()), has_series)
+    right = snapshot_by_position(
+        project,
+        plot_grid,
+        lambda v: list(v.get_y_range(secondary=True)) if v.has_secondary_series() else None,
+        has_series,
+    )
+    for subplot in project.subplots:
+        key = (subplot.row, subplot.col)
+        subplot.y_range_left = left.get(key)
+        subplot.y_range_right = right.get(key)
+
+
+def restore_saved_y_ranges(project: ProjectState, plot_grid: PlotGridWidget) -> None:
+    """Apply each subplot's saved Y range (see capture_y_ranges) on top of
+    whatever autorange_all_views() just computed -- a subplot with no saved
+    range (never saved before, or had none to capture) is left at that
+    fresh autorange fit instead.
+    """
+    populated = [sp for sp in project.subplots if sp.series]
+    left = {(sp.row, sp.col): sp.y_range_left for sp in populated}
+    apply_by_position(project, plot_grid, left, lambda v, r: v.set_y_range(*r, padding=0))
+    right = {
+        (sp.row, sp.col): sp.y_range_right
+        for sp in populated
+        if plot_grid.get_view(sp.row, sp.col).has_secondary_series()
+    }
+    apply_by_position(project, plot_grid, right, lambda v, r: v.set_y_range(*r, secondary=True, padding=0))

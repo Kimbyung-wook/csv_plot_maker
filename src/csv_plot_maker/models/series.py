@@ -34,7 +34,7 @@ class Series:
     # file its Y data comes from), never a different one: pairing X/Y from
     # two different files almost never has matching row counts, so a subplot
     # mixing files needs each series to carry its own X, not one shared per
-    # subplot (see MainWindow._series_x_data).
+    # subplot (see ui/series_plotting.series_x_data).
     x_column: str = ""
     x_offset: float = 0.0
     axis: Axis = "primary"
@@ -46,6 +46,30 @@ class Series:
     offset: float = 0.0
     y_mode: YMode = "value"
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
+
+    @classmethod
+    def for_column(cls, source: DataSource, column_name: str, color: str) -> Series:
+        """A new series for a column dropped onto a subplot, X defaulting to
+        the file's own default X column (see DataSource.default_x_column).
+
+        A mostly-empty column (e.g. a rarely-updated periodic "echo" field)
+        has its few real samples too far apart for a plain connecting line
+        to ever draw between two of them -- it defaults to marker-only so
+        it's visible immediately instead of looking like nothing was added.
+        A connecting line would also be misleading here even on the rare
+        occasion two real samples do land on adjacent rows: it implies a
+        smooth transition between two far-apart timestamps that isn't
+        actually in the data.
+        """
+        sparse = source.store.is_sparse(column_name)
+        return cls(
+            y_column=column_name,
+            source_id=source.id,
+            x_column=source.default_x_column() or "",
+            color=color,
+            marker="dot" if sparse else None,
+            line_style="none" if sparse else "solid",
+        )
 
     def is_ready(self, source: DataSource | None) -> bool:
         """False while this series has no X column chosen yet, or `source`

@@ -31,6 +31,7 @@ from csv_plot_maker.models.serialization import (
 )
 from csv_plot_maker.models.source_matching import layout_slots
 from csv_plot_maker.plotting.plot_grid_widget import PlotGridWidget
+from csv_plot_maker.ui import series_plotting
 from csv_plot_maker.ui.partial_load_dialog import PartialLoadDialog
 from csv_plot_maker.ui.source_match_dialog import SourceMatchDialog
 
@@ -68,7 +69,7 @@ class LayoutIO:
 
     def capture_tab_for_saving(self, grid: PlotGridWidget) -> ProjectState:
         with self._win._tab_context(grid):
-            self._win._capture_current_y_ranges()
+            series_plotting.capture_y_ranges(self._win.project, self._win.plot_grid)
             self._win._capture_data_source_refs()
             return self._win.project
 
